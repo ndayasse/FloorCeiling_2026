@@ -1585,7 +1585,7 @@ save.prefix.pf <- "_CS"
 
 # Simulation properties:
 sd.strt <- 140720261 
-n.repls <- 5 # 500 
+n.repls <- 500 
 dat.rpls <- n.repls
 save.dat <- TRUE # # TRUE or FALSE # 
 temp.save.div <- 4 
