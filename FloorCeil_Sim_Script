@@ -1,0 +1,2458 @@
+# CD Ayasse
+# Dates: 23 Dec 2024 - 08 Jul 2026
+
+# Description: Simulate floor/ceiling effects based on Synthetic item parameters
+#   Assumes LOWER values on latent trait or scale are BETTER / less severe
+
+
+rm(list = ls()) # removes all objects from default environment
+gc() # 'garbage collection' - free unused R memory & memory usage report
+
+
+# Save folder tree name for data, figures, tables: ----------------------------- ####
+
+main.fldr <- paste0(getwd(),"/")
+
+tbls.fldr <- main.fldr
+figs.fldr <- main.fldr
+code.fldr <- main.fldr
+data.fldr <- main.fldr
+
+
+
+
+
+# Load packages & custom functions (incl. results & data class): --------------- ####
+
+# General data wrangling:
+library(tidyverse)
+
+# Computing skewness, kurtosis:
+library(moments)
+
+# Operational packages:
+library(doParallel) #for parallel
+library(foreach) #for parallel
+library(doRNG) #to make fully reproducible parallel loops
+
+
+
+
+
+# --- Custom Functions (copy-pasted here instead of read in separate file): ---- ####
+# ------ Class for Outputting 3-5 Results DFs in Parallel Loops: --------------- ####
+
+
+# Create a new class to use for outputting 3-5 results in parallel loops:
+resultsAndData <- function(
+    resultOut=NULL, resultOut2=NULL, resultOut3=NULL, resultData=NULL)
+{
+  all.out <- list(
+    resultOut = resultOut,
+    resultOut2 = resultOut2,
+    resultOut3 = resultOut3,
+    resultData = resultData
+  )
+  
+  # Set the name for the class
+  class(all.out) <- append(class(all.out),"resultsAndData")
+  return(all.out)
+}
+
+
+
+
+
+# ------ Create File Name for Simulation Output: ------------------------------- ####
+
+# CD Ayasse
+# Dates:
+#   02 Oct 2023 - Function Originally Created
+#   08 May 2025 - Update to optionally include number of replications (default F)
+#   01 Oct 2026 - Update to allow:
+#               (1) custom 'rpls' string [@repl.nickname]
+#               (2) custom @cond.vars.sep string - the string between conditions
+
+# Function to quickly get the info to use in the name for saving files/objects
+#   Intended for the conditions of simulations
+
+
+sims.filename.fntn <- function(
+    dataframe, 
+    only.num.conds = FALSE,
+    vec.of.cond.vars = NULL,
+    nicknames.cond.vars.vec = NULL,
+    print.min.max = TRUE,
+    cond.vars.sep = "_",
+    get.num.repls = FALSE, 
+    repl.col.name = NULL, 
+    inclrepls.col.name = NULL, 
+    repl.nickname = "Rpls", 
+    caseid.col.name = NULL, 
+    nsize.col.name = NULL ) {
+  
+  if (is.null(vec.of.cond.vars)) {
+    vec.of.cond.vars <- colnames(data.frame)
+  }
+  
+  if (is.null(nicknames.cond.vars.vec)) {
+    nicknames.cond.vars.vec <- vec.of.cond.vars
+  }
+  
+  if (!is.null(inclrepls.col.name) & 
+      (!is.null(caseid.col.name) | !is.null(nsize.col.name))) {
+    inputs.msg <- 
+      "Are you *sure* you want to use the @inclrepls.col.name AND ALSO "
+    extra.inputs <- NULL
+    if (!is.null(caseid.col.name)) {
+      extra.inputs <- paste0(c(extra.inputs, "the @caseid.col.name"), 
+                             collapse=" AND ")
+    }
+    if (!is.null(nsize.col.name)) {
+      extra.inputs <- paste0(c(extra.inputs, "the @nsize.col.name"), 
+                             collapse=" AND ")
+    }
+    inputs.msg <- paste0(inputs.msg, extra.inputs," input arguments ?")
+    message(inputs.msg)
+    warning(inputs.msg)
+  }
+  
+  
+  
+  
+  # Put together strings of the min & max of conditions (IF there are multiple): --- #
+  
+  if (!only.num.conds) {
+    
+    if (length(print.min.max) == length(vec.of.cond.vars)) {
+      
+      # Loop through vars:
+      temp.str <- NA
+      for (cur.var in vec.of.cond.vars) {
+        num.cur.var <- which(vec.of.cond.vars == cur.var)
+        
+        cur.min.max <- print.min.max[num.cur.var]
+        
+        if (cur.min.max) {
+          if (min(dataframe[[cur.var]], na.rm=T) != 
+              max(dataframe[[cur.var]], na.rm=T)) {
+            temp.str[num.cur.var] <- paste0(min(
+              dataframe[[cur.var]], na.rm=T),",",max(
+                dataframe[[cur.var]], na.rm=T))
+            names(temp.str)[num.cur.var] <- cur.var
+          } else {
+            temp.str[num.cur.var] <- min(dataframe[[cur.var]], na.rm=T)
+            names(temp.str)[num.cur.var] <- cur.var
+          }
+        } else { temp.str[num.cur.var] <- "" }
+        
+      }
+      
+      all.temp.str <- temp.str
+      
+    } else if (length(print.min.max) == 1) {
+      if (print.min.max) {
+        
+        # Loop through vars:
+        temp.str <- NA
+        for (cur.var in vec.of.cond.vars) {
+          num.cur.var <- which(vec.of.cond.vars == cur.var)
+          if (min(dataframe[[cur.var]], na.rm=T) != 
+              max(dataframe[[cur.var]], na.rm=T)) {
+            temp.str[num.cur.var] <- paste0(min(
+              dataframe[[cur.var]], na.rm=T),",",max(
+                dataframe[[cur.var]], na.rm=T))
+          } else {
+            temp.str[num.cur.var] <- min(dataframe[[cur.var]], na.rm=T)
+          }
+          names(temp.str)[num.cur.var] <- cur.var
+        }
+        
+        all.temp.str <- temp.str
+        
+      } else {
+        all.temp.str <- ""
+      }
+    } else {
+      message(paste0("Warning: print.min.max must be a logical vector of the ",
+                     "same length as vec.of.cond.vars or else of length 1\nWill ",
+                     "default to assuming it is TRUE."))
+      
+      # Loop through vars:
+      temp.str <- NA
+      for (cur.var in vec.of.cond.vars) {
+        num.cur.var <- which(vec.of.cond.vars == cur.var)
+        if (min(dataframe[[cur.var]], na.rm=T) != 
+            max(dataframe[[cur.var]], na.rm=T)) {
+          temp.str[num.cur.var] <- paste0(min(
+            dataframe[[cur.var]], na.rm=T),",",max(
+              dataframe[[cur.var]], na.rm=T))
+        } else {
+          temp.str[num.cur.var] <- min(dataframe[[cur.var]], na.rm=T)
+        }
+        names(temp.str)[num.cur.var] <- cur.var
+      }
+      
+      all.temp.str <- temp.str
+      
+    }
+    
+  } # else of [if only.num.conds==FALSE]
+  
+  
+  
+  
+  # Put together all the info for various conditions (total num., min & max): --- #
+  
+  if (!only.num.conds) {
+    
+    # Loop through the variables:
+    info.vec.str <- NA
+    for (cur.var in vec.of.cond.vars) {
+      num.cur.var <- which(vec.of.cond.vars == cur.var)
+      
+      cur.nickname <- nicknames.cond.vars.vec[num.cur.var]
+      
+      if (any(print.min.max)) {
+        cur.temp.str <- all.temp.str[num.cur.var]
+        cur.full.str <- paste0(length(unique(dataframe[[cur.var]])), 
+                               cur.nickname, cur.temp.str)
+      } else {
+        cur.full.str <- paste0(length(unique(dataframe[[cur.var]])), 
+                               cur.nickname)
+      }
+      
+      info.vec.str[num.cur.var] <- cur.full.str
+    }
+    
+    # Paste together all of the info vector:
+    info.full.str <- paste0(info.vec.str, collapse = cond.vars.sep)
+    
+  } else { info.full.str <- NULL } # else of if/else [only.num.conds==FALSE]
+  
+  
+  
+  
+  # Number of total condition combinations present so far: --- #
+  
+  temp.cond.df <- dplyr::distinct(dplyr::select(
+    dataframe, all_of(vec.of.cond.vars))) %>% as.data.frame()
+  num.conds.all <- nrow(temp.cond.df) # dim(temp.cond.df)[1]
+  
+  
+  
+  
+  # Number of Replications for each Condition Combination (optionally): --- #
+  
+  if (get.num.repls) {
+    
+    
+    # Put together vector of condition cols for getting number of replications:
+    if (!is.null(inclrepls.col.name)) {
+      vec.of.cond.vars.repls <- c(vec.of.cond.vars, inclrepls.col.name)
+    } else { vec.of.cond.vars.repls <- vec.of.cond.vars }
+    
+    
+    # Count the number of rows per condition-combination...
+    check.repls <- dataframe %>% 
+      dplyr::summarise(
+        .by = all_of(vec.of.cond.vars.repls), 
+        Count=n()) %>% as.data.frame()
+    min.all.repl <- min(check.repls$Count, na.rm=T)
+    max.all.repl <- max(check.repls$Count, na.rm=T)
+    
+    if (!is.null(caseid.col.name)) {
+      if (!caseid.col.name %in% vec.of.cond.vars.repls) {
+        min.all.repl <- min.all.repl / max(dataframe[[caseid.col.name]],na.rm=T)
+        max.all.repl <- max.all.repl / max(dataframe[[caseid.col.name]],na.rm=T)
+      }
+    } else if (!is.null(nsize.col.name)) {
+      min.all.repl <- min.all.repl / unique(dataframe[[nsize.col.name]])
+      max.all.repl <- max.all.repl / unique(dataframe[[nsize.col.name]])
+    } 
+    
+    #...Possibly also count max replication number per condition-combination:
+    check2 <- FALSE
+    if (!is.null(repl.col.name)) {
+      
+      if (is.null(caseid.col.name)) {
+        
+        check2 <- TRUE
+        
+        check2.repls <- dataframe %>% 
+          dplyr::summarise(
+            .by = all_of(vec.of.cond.vars.repls), 
+            Max.Repl=max(.data[[repl.col.name]], na.rm=T)) %>% 
+          as.data.frame()
+        min.nrepl <- min(check2.repls$Max.Repl, na.rm=T)
+        max.nrepl <- max(check2.repls$Max.Repl, na.rm=T)
+        
+      } else if (!is.null(caseid.col.name) & 
+                 !caseid.col.name %in% vec.of.cond.vars.repls) {
+        
+        check2 <- TRUE
+        
+        check2.repls <- dataframe %>% 
+          dplyr::summarise(
+            .by = all_of(vec.of.cond.vars.repls), 
+            Max.ReplCol=max(.data[[repl.col.name]], na.rm=T), 
+            Max.CaseID=max(.data[[caseid.col.name]], na.rm=T)) %>% 
+          as.data.frame()
+        check2.repls <- dplyr::mutate(
+          check2.repls, Max.Repl = Max.ReplCol * Max.CaseID) %>% as.data.frame()
+        min.nrepl <- min(check2.repls$Max.Repl, na.rm=T)
+        max.nrepl <- max(check2.repls$Max.Repl, na.rm=T)
+        
+      } else if (!is.null(caseid.col.name) & 
+                 !caseid.col.name %in% vec.of.cond.vars) {
+        
+        check2 <- TRUE
+        
+        check2.repls <- dataframe %>% 
+          dplyr::summarise(
+            .by = all_of(vec.of.cond.vars), 
+            Max.Repl=max(.data[[repl.col.name]], na.rm=T)) %>% 
+          as.data.frame()
+        min.nrepl <- min(check2.repls$Max.Repl, na.rm=T)
+        max.nrepl <- max(check2.repls$Max.Repl, na.rm=T)
+        
+      } # end of if/else @caseid.col.name is NULL or in @vec.of.cond.vars.repls already
+      
+      # Give a warning if those are not equal to the counting rows version:
+      if (check2) {
+        if (min.nrepl!=min.all.repl | max.nrepl!=max.all.repl) {
+          repl.msg <- NULL
+          spc <- "  "
+          if (min.nrepl!=min.all.repl) {
+            repl.msg <- paste0(c(repl.msg, paste0(
+              "\nMin repls computed via rows of unique condition-combinations ",
+              "are NOT equal!\n",spc,min.all.repl," via row count\n",spc,
+              min.nrepl," via minimum max replication number")), collapse="\n")
+          }
+          if (max.nrepl!=max.all.repl) {
+            repl.msg <- paste0(c(repl.msg, paste0(
+              "\nMax repls computed via rows of unique condition-combinations ",
+              "are NOT equal!\n",spc,max.all.repl," via row count\n",spc,
+              max.nrepl," via maximum max replication number")), collapse="\n")
+          }
+          message(repl.msg)
+          warning(repl.msg)
+          orig.min.all.repl <- min.all.repl
+          min.all.repl <- min.nrepl
+        }
+      }
+      
+    } # end of if @repl.col.name is NOT NULL
+    
+    # Put together the string of replications info:
+    if (min.all.repl != max.all.repl) {
+      repl.str.temp <- paste0("_",repl.nickname,min.all.repl,",",max.all.repl)
+    } else { repl.str.temp <- paste0("_",repl.nickname,min.all.repl) }
+    
+    
+  } else { repl.str.temp <- "" }
+  
+  
+  
+  
+  # Put together the string of each of those pieces: --- #
+  
+  partial.filename.str <- paste0(paste0(c(paste0(c(
+    num.conds.all,"Cnds"), collapse=""), info.full.str), collapse="_" ), 
+    repl.str.temp)
+  
+  
+  
+  
+  # Return that info string: --- #
+  
+  return(partial.filename.str)
+  
+  
+} # end function [sims.filename.fntn]
+
+
+
+
+
+# ------ Convert Difftime Unit: ------------------------------------------------ ####
+
+# CD Ayasse
+# 30 August 2023
+
+# Function to change the time units of a difftime object 
+#   (when R doesn't automatically)
+# Note: will only convert up to days (not larger units) or 
+#   down to seconds (not smaller units)
+
+
+convert.unit.difftime <- function(difftime.object, iterations=10) {
+  
+  check.difftime <- tryCatch(
+    {
+      units(difftime.object)
+    },
+    error = function(e) {
+      return("Not difftime")
+    }
+  )
+  if (check.difftime == "Not difftime") {
+    stop("Inputted object MUST be a difftime object")
+  }
+  
+  
+  # Set up some parameters:
+  break.count <- iterations
+  cutpoint.lrg.hours <- 24
+  cutpoint.lrg.others <- 60
+  cutpoint.sml <- 1
+  
+  
+  # Check for NUMBER BEING TOO LARGE FOR UNIT & potentially convert time unit:
+  if (units(difftime.object)!="days") { #skip days because don't want to use units larger than days
+    
+    if ( (difftime.object >= cutpoint.lrg.others & units(difftime.object)!="hours") | 
+         (difftime.object >= cutpoint.lrg.hours & units(difftime.object)=="hours") ) {
+      
+      if (units(difftime.object)!="hours") { #(at least to start)
+        counter <- 0
+        
+        while (difftime.object >= cutpoint.lrg.others) {
+          
+          counter <- counter + 1
+          if (units(difftime.object)=="secs") {
+            units(difftime.object) <- "mins"
+          } else if (units(difftime.object)=="mins") {
+            units(difftime.object) <- "hours"
+          } else if (units(difftime.object)=="hours") {
+            units(difftime.object) <- "days"
+          }
+          
+          if (counter >= break.count) { break }
+          
+        } #end of while loop
+        
+      } else if (units(difftime.object)=="hours") { #(at least to start)
+        units(difftime.object) <- "days"
+      }
+      
+      if (units(difftime.object)=="hours" & 
+          difftime.object >= cutpoint.lrg.hours) { #(because if it starts !=hours, would be based on THAT cutpoint of >60)
+        units(difftime.object) <- "days"
+      }
+      
+    } #end of if the number is especially large (then convert the units)
+    
+  } #end of if units of difftime.object are NOT "days"
+  
+  
+  # Check for NUMBER BEING TOO SMALL FOR UNIT & potentially convert time unit:
+  if (units(difftime.object)!="secs") { #skip seconds because don't want to use units smaller than seconds
+    
+    if (difftime.object < cutpoint.sml) {
+      counter <- 0
+      
+      while (difftime.object < cutpoint.sml) {
+        
+        counter <- counter + 1
+        
+        if (units(difftime.object)=="days") {
+          units(difftime.object) <- "hours"
+        } else if (units(difftime.object)=="hours") {
+          units(difftime.object) <- "mins"
+        } else if (units(difftime.object)=="mins") {
+          units(difftime.object) <- "secs"
+        }
+        
+        if (counter >= break.count) { break }
+        
+      } #end of while loop
+      
+    } #end of if the number is especially small (then convert the units)
+    
+  } #end if unit is seconds (don't want to deal with units smaller than seconds)
+  
+  
+  # Return the object with converted units:
+  return(difftime.object)
+  
+} # end function [convert.unit.difftime]
+
+
+
+
+
+# ------ Compute Ordinal Item Response Thresholds (Centered): ------------------ ####
+
+
+# Function to compute Item Response Category Thresholds:
+
+thresh.center.fntn <- function(prop.midcateg = NULL, numsds.midcateg = NULL, 
+                               n.categ, pop.mu = 0, pop.sd = 1, n.digits = 2) {
+  
+  # Warnings / Checking Inputs:
+  if (is.null(prop.midcateg) & is.null(numsds.midcateg)) {
+    warning(paste0("Neither @prop.midcateg nor @numsds.midcateg arguments ",
+                   "supplied; Defaulting to @prop.midcateg <- 0.95"))
+    prop.midcateg <- 0.95
+  } else if (!is.null(prop.midcateg) & !is.null(numsds.midcateg)) {
+    warning(paste0("Both @prop.midcateg and @numsds.midcateg arguments ",
+                   "supplied; Defaulting to using @prop.midcateg"))
+  }
+  if (is.null(n.categ) | !is.numeric(n.categ)) {
+    stop("MUST supply an integer value to @n.categ argument !") }
+  if (is.numeric(n.categ) & n.categ %% 1 != 0) {
+    warning(paste0(
+      "@n.categ argument MUST be an integer, but was supplied as a non-integer",
+      " numeric value; Defaulting to rounding @n.categ to the nearest integer.",
+      "\nResult will be ",round(n.categ)," instead of ",n.categ))
+    n.categ <- round(n.categ)
+  }
+  
+  #   Check that prop.midcateg is a PROPORTION not a PERCENTAGE:
+  if (!is.null(prop.midcateg)) {
+    if (prop.midcateg >1 & prop.midcateg<100) {
+      perc.midcateg <- prop.midcateg
+      prop.midcateg <- prop.midcateg / 100
+      warning(paste0("@prop.midcateg must be a PROPORTION not a PERCENTAGE - ",
+                     "converting from ",perc.midcateg," to ",prop.midcateg))
+    } else if (prop.midcateg > 1) {
+      origpr.midcateg <- prop.midcateg
+      ct.zeros <- stringr::str_length(as.character(origpr.midcateg))
+      div.num <- as.numeric(paste0(c("1",rep(0, ct.zeros)), collapse=""))
+      prop.midcateg <- origpr.midcateg / div.num
+      warning(paste0("@prop.midcateg must be a PROPORTION - ",
+                     "converting from ",origpr.midcateg," to ",prop.midcateg))
+    }
+  }
+  
+  
+  # Compute:
+  if (!is.null(prop.midcateg)) {
+    diff.center <- abs(qnorm(
+      p = ((1-prop.midcateg)/2), mean = pop.mu, sd = pop.sd, lower.tail = T))
+  } else if (!is.null(numsds.midcateg)) {
+    diff.center <- (numsds.midcateg*pop.sd) / 2
+  }
+  start.val <- pop.mu - diff.center
+  end.val <- pop.mu + diff.center
+  vec <- seq(from = start.val, to = end.val, length.out = (n.categ+1))
+  if (!is.null(n.digits)) {
+    thresh <- round(vec[c(2:(length(vec)-1))], digits = n.digits)
+  } else {
+    thresh <- vec[c(2:(length(vec)-1))]
+  }
+  
+  return(thresh)
+  
+} # end of function [thresh.center.fntn]
+
+
+
+
+
+# ------ Riffle / Interweave Vectors: ------------------------------------------ ####
+
+
+# Interlace / interweave two vectors - SAME OR DIFFERENT LENGTHS
+
+interweave.vecs <- function(a, b) {
+  
+  if (length(a)==length(b)) {
+    
+    new.vec <- c(rbind(a,b))
+    return(new.vec)
+    
+  } else {
+    
+    n  <- min(length(a),length(b)) 
+    p1 <- as.vector(rbind(a[1:n],b[1:n])) 
+    p2 <- c(a[-(1:n)],b[-(1:n)]) 
+    new.vec <- c(p1,p2) 
+    return(new.vec)
+    
+  }
+  
+} # end of function [interweave.vecs]
+
+
+
+
+
+# ------ Polychotomize Continuous Into Ordinal: -------------------------------- ####
+
+# C.D. Ayasse
+# 08 Dec 2023 - 08 May 2025
+
+# Simple function to create ordinal data:
+#   Just based on a vector that is either simulated or inputted,
+#   and intercepts that are inputted, or else a number of response categories
+#   can be inputted and the intercepts will be assumed
+
+# @vector : (default is NULL) an inputted numeric vector to use as the threshold;
+#                       if supplied, will ignore norm.mean and norm.sd.
+#                       Note: if simulated within function, right now only 
+#                       supports normal distribution.
+# @norm.mean : (default is 0) if @vector is not supplied, will use this numeric
+#                       value as the mean of the simulated threshold vector (normal).
+# @norm.sd : (default is 1) if @vector is not supplied, will use this nuemric
+#                       value as the SD of the simulated threshold vector (normal).
+# @sample.size : (default is 100) if @vector is not supplied, will use this
+#                       numeric value as the length of the vector to simulate.
+# @item.intercepts : (default is NULL) if supplied, will use the vector of
+#                       numeric intercepts to cut @vector into ordinal responses.
+# @nresp.cat : (default is NULL) will be ignored if @item.intercepts is supplied;
+#                       if @item.intercepts is NULL, will use this value to 
+#                       choose item intercepts to produce this number of 
+#                       response categories.
+# @lowest.ord.value : (default is 1) the value at which the ordinal scale will 
+#                       start, typically either 1 or 0.
+# @center.ord.value : (default is NULL) if supplied, instead of choosing values
+#                       for the ordinal scale based on lowest.ord.value, will
+#                       instead choose values such that the resulting scale is
+#                       centered on (mean is) center.ord.value.
+#                       NOTE: If @nresp.cat is EVEN, and @center.ord.value is
+#                       supplied, @center.ord.value MUST be an increment of 0.5
+#                       (this way all response options are increments of 1).
+# @output.df : (default is FALSE) if FALSE, will output just the new ordinal
+#                       vector; if TRUE, will output a dataframe with the
+#                       inputted vector and the new ordinal vector as columns.
+# NOTE: MUST supply ONE OF @item.intercepts or @nresp.cat (both cannot be NULL)
+
+
+very.simple.ord.item.fntn <- function(
+    vector = NULL, norm.mean = 0, norm.sd = 1, sample.size = 100, 
+    item.intercepts = NULL, nresp.cat = NULL, 
+    lowest.ord.value = 1, center.ord.value = NULL, resp.options = NULL, 
+    output.df = FALSE) {
+  
+  require(dplyr)
+  
+  # Checking whether to prioritize the lowest.ord.value OR the center.ord.value:
+  if (is.null(center.ord.value)) {
+    prioritize.lowest.ord.val <- TRUE
+    center.ord.value <- 0
+  } else {
+    prioritize.lowest.ord.val <- FALSE
+  }
+  
+  # Setting the number of response categories to default to if neither 
+  #   nresp.cat nor item.intercepts are provided:
+  default.nresp.cat <- 5
+  
+  
+  # If not supplied, simulate threshold vector:
+  if (is.null(vector)) {
+    vector <- rnorm(n = sample.size, mean = norm.mean, sd = norm.sd)
+  }
+  
+  # If not supplied, create item intercepts:
+  if (is.null(item.intercepts)) {
+    if (is.null(nresp.cat)) {
+      if (is.null(resp.options)) {
+        warning(paste0(
+          "Must supply ONE OF @item.intercepts or @nresp.cat or @resp.options.",
+          " None were supplied. Will default to ",default.nresp.cat,
+          " response categories."))
+        nresp.cat <- default.nresp.cat
+      } else {
+        nresp.cat <- length(resp.options)
+      }
+    } 
+    
+    if (nresp.cat < 9) { half.int.range <- 1.7 } else { half.int.range <- 2.0 }
+    max.int <- center.ord.value + half.int.range
+    min.int <- center.ord.value - half.int.range
+    item.intercepts <- sort(seq(
+      from = min.int, to = max.int, length.out = (nresp.cat-1)), decreasing = F)
+    
+  } else { #end of if item.intercepts is NULL
+    # if intercepts are not in correct order the polychotomizing won't work well:
+    item.intercepts <- sort(item.intercepts, decreasing = F)
+  }
+  #   If @item.intercepts was supplied and not @nresp.cat, make sure we calc that:
+  if (is.null(nresp.cat)) {
+    nresp.cat <- length(item.intercepts) + 1
+  }
+  
+  
+  # Checking whether resp.options supplied & ensuring it's the right length:
+  if (!is.null(resp.options)) {
+    if (length(resp.options)!= nresp.cat) {
+      warning(paste0(
+        "If supplied, @resp.options MUST be a vector with length equal to ",
+        "@nresp.cat. Length of supplied @resp.options is ",length(resp.options),
+        " and @nresp.cat is ",nresp.cat,". Will revert to default values for ",
+        "@resp.options."))
+      resp.options <- NULL
+    }
+  }
+  
+  
+  
+  # Create ordinal vector:
+  dataframe <- data.frame("Input" = vector)
+  
+  #   Make sequential response options - IF resp.options has NOT been supplied (or was the wrong length):
+  if (is.null(resp.options)) {
+    if (prioritize.lowest.ord.val) {
+      resp.opt.vec <- seq(
+        from = lowest.ord.value, length.out = nresp.cat, by = 1)
+    } else {
+      if (nresp.cat %% 2 != 0) { #for ODD values of nresp.cat (e.g., 3, 5, 7)
+        lowest.ord.value <- center.ord.value - ((nresp.cat-1)/2)
+        resp.opt.vec <- seq(
+          from = lowest.ord.value, length.out = nresp.cat, by = 1)
+        if (mean(resp.opt.vec) != center.ord.value) {
+          stop("Check computation of response options!")
+        }
+      } else { #for EVEN values of nresp.cat (e.g., 4, 6)
+        if (center.ord.value %% 0.5 != 0) {stop(paste0(
+          "If nresp.cat is an even number and center.ord.value is supplied, ",
+          "center.ord.value MUST be an increment of 0.5 (e.g., 0.5)"))}
+        lowest.ord.value <- center.ord.value - ((nresp.cat)/2) + 0.5
+        resp.opt.vec <- seq(
+          from = lowest.ord.value, length.out = nresp.cat, by = 1)
+      }
+    }
+  } else { resp.opt.vec <- resp.options }
+  
+  dataframe$New.Ordinal <- NA
+  for (resp.opt.cur in resp.opt.vec) {
+    index.cur <- which(resp.opt.vec == resp.opt.cur)
+    
+    if (resp.opt.cur == resp.opt.vec[1]) { #first response option:
+      
+      dataframe[which(
+        dataframe$Input < item.intercepts[[1]]), "New.Ordinal"] <- resp.opt.cur
+      temp.sub.vec <- dataframe[which(
+        dataframe$Input < item.intercepts[[1]]), "Input"]
+      
+    } else if (resp.opt.cur == resp.opt.vec[length(resp.opt.vec)]) { #last response option:
+      
+      dataframe[which(dataframe$Input >=  
+                        item.intercepts[[length(item.intercepts)]]),
+                "New.Ordinal"] <- resp.opt.cur
+      temp.sub.vec <- dataframe[which(
+        dataframe$Input >=  item.intercepts[[length(item.intercepts)]]),"Input"]
+      
+    } else { #all other response options (middle ones):
+      
+      dataframe[which(dataframe$Input >=  item.intercepts[[(index.cur-1)]] &
+                        dataframe$Input < item.intercepts[[index.cur]]),
+                "New.Ordinal"] <- resp.opt.cur
+      temp.sub.vec <- dataframe[which(
+        dataframe$Input >=  item.intercepts[[(index.cur-1)]] &
+          dataframe$Input < item.intercepts[[index.cur]]),"Input"]
+      
+    }
+    
+  } #end of loop through response options vector (resp.opt.vec)
+  
+  
+  # Return output, either as dataframe or just vector:
+  if (output.df) {
+    return(dataframe)
+  } else if (!output.df) {
+    ordinal.vec <- dataframe$New.Ordinal
+    return(ordinal.vec)
+  } 
+  
+} #end of function
+
+
+
+
+
+# ------*PARALLELIZATION FUNCTION*: -------------------------------------------- ####
+
+# C.D. Ayasse
+# Dates: 20 Dec 2024 - 08 Jul 2026
+
+# Description:
+#   Parallelization function for Floor/Ceiling simulations 
+
+# NOTE: Assume that LOWER VALUES on latent trait are BETTER
+#     -> i.e., Assume latent trait is measuring SEVERITY OF A SYMPTOM/CONDITION
+
+
+flrcl.longall.prll.fntn <- function(
+    cols.out, cols.nrsp, cols.score, params.which, cur.loc.mean,
+    skew.items.amt, n.size, ltnt.sd = 1, gen.ltnt.mean = 0, 
+    n.items, n.rsp, err.mean, err.sd, cur.item.params.df, which.skew, 
+    item.ints.range = 1, n.items.sk, prop.items.sk, repl, 
+    propgt.itmhilo.vec = c(0.50, 0.75, 0.90), prop.gte.itmhilo = FALSE ) {
+  
+  
+  
+  # Save current state of RNG:
+  seed.cur = get(".Random.seed", .GlobalEnv)
+  
+  
+  # Create temporary output for THIS REPL:
+  temp.out <- as.data.frame(matrix(NA, nrow = 1, ncol = length(cols.out)))
+  colnames(temp.out) <- cols.out
+  all.nrsp.out <- as.data.frame(matrix(NA, nrow = 0, ncol = length(cols.nrsp)))
+  colnames(all.nrsp.out) <- cols.nrsp
+  
+  #   Add condition info on - PRIMARY OUTPUT:
+  temp.out[1,"Repl"] <- repl
+  temp.out[1,"Seed"] <- paste0(seed.cur, collapse = "; ")
+  temp.out[1,"N.Items"] <- n.items
+  temp.out[1,"N.Items.Skew"] <- n.items.sk
+  temp.out[1,"Prop.Items.Skew"] <- prop.items.sk
+  temp.out[1,"Itm.Skew.Amt"] <- skew.items.amt
+  
+  temp.out[1,"Item.Ints.Center.Range"] <- item.ints.range
+  if (round(item.ints.range, digits = 3) != round(ltnt.sd, digits = 3)) {
+    temp.out[1,"Params.Which"] <- paste0(
+      params.which,"_",item.ints.range,"IntsCntrRng")
+  } else { temp.out[1,"Params.Which"] <- params.which }
+  
+  temp.out[1,"N.Resp"] <- n.rsp
+  temp.out[1,"Which.Skew"] <- which.skew
+  temp.out[1,"Latent.Mean.Pop"] <- gen.ltnt.mean
+  temp.out[1,"Latent.SD.Pop"] <- ltnt.sd
+  temp.out[1,"Err.SD"] <- err.sd
+  
+  if (prop.gte.itmhilo) {
+    temp.out[1,"PropItms.GteOrGt"] <- "Gte"
+  } else {
+    temp.out[1,"PropItms.GteOrGt"] <- "Gt"
+  }
+  
+  
+  
+  
+  # Get item intercepts: ------------------------------------------------------- ####
+  
+  
+  
+  # Item Intercepts:
+  if (n.items.sk>0 & skew.items.amt!=0) {
+    
+    #   Skewing starting from the middle:
+    if (which.skew=="middle" & params.which=="Synthetic") {
+      seq.1 <- seq(from = floor(median(c(1:n.items))), to = 1, by = -1)
+      seq.2 <- seq(from = ceiling(median(c(1:n.items))), to = n.items, by = 1)
+      if (repl%%2==0) {
+        seq.items <- unique(interweave.vecs(a = seq.1, b = seq.2))
+      } else {
+        seq.items <- unique(interweave.vecs(a = seq.2, b = seq.1))
+      }
+      if (all(!c(1:n.items) %in% seq.items)) {
+        stop("N. items not matching sequence used for choosing skewed items!")}
+      cur.skew.items.vec <- seq.items[1:n.items.sk]
+      
+      orig.item.params.df <- cur.item.params.df
+      b.cols <- colnames(orig.item.params.df)[which(grepl(
+        colnames(orig.item.params.df), pattern = "(b)\\d{1}"))]
+      new.item.params.df <- cur.item.params.df
+      new.item.params.df[cur.skew.items.vec, b.cols] <-
+        new.item.params.df[cur.skew.items.vec, b.cols] + skew.items.amt
+      
+      
+    } else {
+      
+      #   Random skewed items:
+      if (which.skew!="random") {
+        warning(paste0(
+          "Parallel function not set up for skewing items in a pattern other ",
+          "than randomly chosen")) }
+      cur.skew.items.vec <- sort(sample(x = c(1:n.items), size = n.items.sk, 
+                                        replace = F))
+      orig.item.params.df <- cur.item.params.df
+      b.cols <- colnames(orig.item.params.df)[which(grepl(
+        colnames(orig.item.params.df), pattern = "(b)\\d{1}"))]
+      new.item.params.df <- cur.item.params.df
+      new.item.params.df[cur.skew.items.vec, b.cols] <-
+        new.item.params.df[cur.skew.items.vec, b.cols] + skew.items.amt
+    } 
+    
+  } else {
+    cur.skew.items.vec <- 0
+    orig.item.params.df <- cur.item.params.df
+    b.cols <- colnames(orig.item.params.df)[which(grepl(
+      colnames(orig.item.params.df), pattern = "(b)\\d{1}"))]
+    new.item.params.df <- cur.item.params.df
+  }
+  
+  
+  #   Make sure the item parameters df is set up to work with the function:
+  keep.param.cols <- c("Item",b.cols)
+  new.item.params.df <- as.data.frame(dplyr::select(
+    new.item.params.df, all_of(keep.param.cols)))
+  item.name.vec <- new.item.params.df$Item
+  
+  
+  # MORE CONDITION INFO - PRIMARY OUTPUT:
+  temp.out[1,"Skewed.Items"] <- paste0(cur.skew.items.vec, collapse = ", ")
+  temp.out[1,"Item.LocMean"] <- cur.loc.mean
+  temp.out[1,"Item.NotSkew.Ints"] <- paste0(dplyr::select(
+    orig.item.params.df, all_of(b.cols)),collapse = "; ")
+  
+  
+  
+  
+  # Simulate DF with Latent Variable: ------------------------------------------ ####
+  
+  
+  dat <- data.frame(
+    "USUBJID" = c(1:n.size),
+    "Latent" = rnorm(n = n.size, mean = gen.ltnt.mean, sd = ltnt.sd) )
+  
+  
+  
+  # Simulate by-item error terms (so each person's items aren't all the same):
+  error.df <- data.frame("USUBJID" = unique(dat$USUBJID))
+  for (error.num in 1:n.items) {
+    error.lab <- paste0("Error_",error.num)
+    error.df[[error.lab]] <- rnorm(n = n.size, mean = err.mean, sd = err.sd)
+  }
+  
+  #   Join those onto the main df:
+  dat <- dplyr::full_join(dat, error.df, by = "USUBJID") %>% as.data.frame()
+  
+  
+  
+  
+  # --- Use custom function to create ordinal items (& all possible ord vals): - ####
+  
+  
+  centr.ord.val <- round(cur.loc.mean, digits = 0)
+  if (n.rsp %% 2 != 0) {
+    for (item.lab in new.item.params.df$Item) {
+      item.num <- which(new.item.params.df$Item==item.lab)
+      error.lab <- paste0("Error_",item.num)
+      
+      cur.vector <- dat$Latent + dat[[error.lab]]
+      cur.ints <- new.item.params.df[which(
+        new.item.params.df$Item==item.lab),b.cols]
+      if (is.data.frame(cur.ints)) {
+        cur.ints <- as.vector(t(cur.ints))
+      }
+      
+      cur.ord.item <- very.simple.ord.item.fntn(
+        vector = cur.vector, 
+        sample.size = nrow(dat), 
+        item.intercepts = cur.ints, 
+        center.ord.value = centr.ord.val,
+        output.df = FALSE)
+      dat[[item.lab]] <- cur.ord.item
+    }
+    
+    # ALL POSSIBLE ORDINAL VALUES:
+    poss.ord.vals <- seq(from = (centr.ord.val-((n.rsp-1)/2)), 
+                         to = (centr.ord.val+((n.rsp-1)/2)), by = 1)
+    
+  } else {
+    
+    low.ord.val <- centr.ord.val - (n.rsp/2)
+    for (item.lab in new.item.params.df$Item) {
+      item.num <- which(new.item.params.df$Item==item.lab)
+      error.lab <- paste0("Error_",item.num)
+      
+      cur.vector <- dat$Latent + dat[[error.lab]]
+      cur.ints <- new.item.params.df[which(
+        new.item.params.df$Item==item.lab),b.cols]
+      if (is.data.frame(cur.ints)) {
+        cur.ints <- as.vector(t(cur.ints))
+      }
+      
+      cur.ord.item <- very.simple.ord.item.fntn(
+        vector = cur.vector, 
+        sample.size = nrow(dat), 
+        item.intercepts = cur.ints, 
+        lowest.ord.value = low.ord.val,
+        output.df = FALSE)
+      
+      cur.ord.item <- cur.ord.item + 0.5 # Centers the ordinal item at 0
+      
+      dat[[item.lab]] <- cur.ord.item
+    }
+    
+    # ALL POSSIBLE ORDINAL VALUES:
+    poss.ord.vals <- seq(from = low.ord.val, by = 1, length.out = n.rsp) + 0.5
+  }
+  
+  
+  
+  
+  
+  # Compute Some Additional Data Info & Columns: ------------------------------- ####
+  # --- Compute Number Possible Scores, Lowest/Highest/All Possible Scores: ---- ####
+  
+  # Compute Number of Possible Scores:
+  num.poss.scores <- (n.items * (n.rsp-1)) +1
+  
+  # Lowest & Highest Ordinal Values:
+  lowest.ordval <- min(poss.ord.vals, na.rm = T)
+  highest.ordval <- max(poss.ord.vals, na.rm = T)
+  
+  # Lowest & Highest & All Possible - SUM Scores:
+  lowest.poss.sum.score <- lowest.ordval * n.items
+  highest.poss.sum.score <- highest.ordval * n.items
+  all.poss.sum.scores <- seq(
+    from = lowest.poss.sum.score, to = highest.poss.sum.score, 
+    length.out = num.poss.scores)
+  
+  # All Possible - MEAN Scores:
+  all.poss.mean.scores <- seq(from = lowest.ordval, to = highest.ordval, 
+                              length.out = num.poss.scores)
+  
+  
+  
+  
+  # Save that Info in Output: --- #
+  
+  temp.out[1,"Num.Poss.Scores"] <- num.poss.scores
+  temp.out[1,"Lowest.Poss.SumScore"] <- lowest.poss.sum.score
+  temp.out[1,"Highest.Poss.SumScore"] <- highest.poss.sum.score
+  temp.out[1,"Lowest.OrdVal"] <- lowest.ordval
+  temp.out[1,"Highest.OrdVal"] <- highest.ordval
+  
+  
+  
+  
+  
+  # --- Compute Cross-Sectional Data Info (inside dataframe; Bias, etc.): ------ ####
+  
+  if (!all(item.name.vec %in% colnames(dat))) {
+    stop("Check item column names in the dataframe!") }
+  
+  # Compute total scores:
+  item.cols <- item.name.vec 
+  dat <- dplyr::mutate(
+    dat, TotScore.Mean = rowMeans(
+      dplyr::pick(all_of(item.cols)), na.rm = T)) %>% as.data.frame()
+  dat <- dplyr::mutate(
+    dat, TotScore.Sum = rowSums(
+      dplyr::pick(all_of(item.cols)), na.rm = T)) %>% as.data.frame()
+  
+  # Compute the intra-person variability in item responses:
+  item.cols <- item.name.vec 
+  dat <- dplyr::mutate(dat, Item.SD = apply(dplyr::select(
+    dat, all_of(item.cols)),1,sd)) %>% as.data.frame()
+  dat <- dplyr::mutate(dat, Item.Var = apply(dplyr::select(
+    dat, all_of(item.cols)),1,var)) %>% as.data.frame()
+  
+  
+  
+  
+  # Calculate Bias and Absolute Error for Latent vs Mean Total Scores: --- #
+  
+  #   Bias:
+  dat <- dplyr::mutate(
+    dat, TotScoreMean.Bias = TotScore.Mean - Latent) %>% as.data.frame()
+  
+  #   Absolute Error:
+  dat <- dplyr::mutate(
+    dat, TotScoreMean.AbsErr = abs(TotScore.Mean - Latent)) %>% as.data.frame()
+  
+  
+  
+  
+  # Compute closest possible Mean Total Score & Bias from that: --- #
+  
+  #   Closest possible Mean Total Score (to Theta):
+  dat <- dat %>% dplyr::rowwise() %>% dplyr::mutate(
+    TotScore.Mean.ClosestPoss = all.poss.mean.scores[which.min(abs(
+      all.poss.mean.scores - Latent))] ) %>% as.data.frame()
+  
+  #   Bias of Mean Total Score vs. Closest Possible Mean Total Score to Theta:
+  dat <- dplyr::mutate(
+    dat, TotScoreMean.Bias.ClosestPoss = 
+      TotScore.Mean - TotScore.Mean.ClosestPoss) %>% as.data.frame()
+  
+  #   Abs Error of Mean Tot Score vs. Closest Possible Mean Tot Score to Theta:
+  dat <- dplyr::mutate(dat, TotScoreMean.AbsErr.ClosestPoss = abs(
+    TotScore.Mean - TotScore.Mean.ClosestPoss)) %>% as.data.frame()
+  
+  
+  
+  
+  
+  # Compute Outcomes/Results: -------------------------------------------------- ####
+  # --- Descriptives: ---------------------------------------------------------- ####
+  
+  
+  
+  # Calculate Mean Score & Latent & Best Possible Score: --- #
+  
+  scr.mean <- mean(dat$TotScore.Mean, na.rm = T)
+  scrsum.mean <- mean(dat$TotScore.Sum, na.rm = T)
+  scrposs.mean <- mean(dat$TotScore.Mean.ClosestPoss, na.rm = T)
+  
+  #   Mean Latent / Theta Value:
+  ltnt.mean <- mean(dat$Latent, na.rm = T)
+  
+  
+  
+  
+  # Calculate Mean Bias & Abs Err: --- #
+  
+  bias.mean <- mean(dat$TotScoreMean.Bias, na.rm = T)
+  abserr.mean <- mean(dat$TotScoreMean.AbsErr, na.rm = T)
+  
+  
+  
+  # Mean bias when total score is compared to closest possible total score val:
+  #   (instead of comparing total score to theta to calculate bias)
+  bias.poss.mean <- mean(dat$TotScoreMean.Bias.ClosestPoss, na.rm = T)
+  abserr.poss.mean <- mean(dat$TotScoreMean.AbsErr.ClosestPoss, na.rm = T)
+  
+  
+  
+  
+  # Mean of intra-person SD and Variance: --- #
+  
+  wnppl.sditems.mean <- mean(dat$Item.SD, na.rm = T)
+  wnppl.varitems.mean <- mean(dat$Item.Var, na.rm = T)
+  
+  
+  
+  
+  # Calculate Skewness for Latent, Observed Total Scores: --- #
+  
+  latent.skew <- moments::skewness(dat$Latent)
+  totscoremean.skew <- moments::skewness(dat$TotScore.Mean)
+  
+  
+  
+  
+  # Save Descriptives Output: --- #
+  
+  # Bias & Abs Error:
+  temp.out[1,"Bias"] <- bias.mean
+  temp.out[1,"AbsErr"] <- abserr.mean
+  temp.out[1,"BiasPoss"] <- bias.poss.mean
+  temp.out[1,"AbsErrPoss"] <- abserr.poss.mean
+  
+  # Theta (Latent):
+  temp.out[1,"Latent.Mean.Obs"] <- ltnt.mean
+  
+  # Total Scores:
+  temp.out[1,"TotScoreMean.Mean.Obs"] <- scr.mean
+  temp.out[1,"TotScoreSum.Mean.Obs"] <- scrsum.mean
+  
+  # Best/Closest-Possible Mean Total Score:
+  temp.out[1,"TotScrMeanBestPoss.Mean.Obs"] <- scrposs.mean
+  
+  # Within-Person Item Variability:
+  temp.out[1,"WithinPersonItemSD.Mean.Obs"] <- wnppl.sditems.mean
+  temp.out[1,"WithinPersonItemVar.Mean.Obs"] <- wnppl.varitems.mean
+  
+  # Skewness:
+  temp.out[1,"Latent.Skew"] <- latent.skew
+  temp.out[1,"TotScoreMean.Skew"] <- totscoremean.skew
+  
+  
+  
+  
+  
+  # (ITEM RESP PROP) Get Avg in Each Response Categ ACROSS Items AND By-Items: - ####
+  
+  item.vec <- item.name.vec 
+  cols.avgcat <- c("AvgCat.n3","AvgCat.n2","AvgCat.n1","AvgCat.0",
+                   "AvgCat.1","AvgCat.2","AvgCat.3")
+  
+  b.cols <- colnames(new.item.params.df)[which(grepl(colnames(
+    new.item.params.df), pattern = "[b]\\d{1}"))]
+  
+  cur.n <- length(unique(dat$USUBJID))
+  
+  allitems.freq <- as.data.frame(matrix(
+    NA, nrow = 0, ncol = length(cols.avgcat)))
+  colnames(allitems.freq) <- cols.avgcat
+  temp.nrsp.out <- as.data.frame(matrix(
+    NA, nrow = n.items, ncol = length(cols.nrsp)))
+  colnames(temp.nrsp.out) <- cols.nrsp 
+  
+  
+  
+  
+  # Loop through items to get response frequencies: --- #
+  
+  for (item.num in 1:n.items) {
+    
+    item.lab <- item.vec[item.num]
+    freq.temp <- as.data.frame(xtabs(~dat[[item.lab]], addNA = T))
+    colnames(freq.temp) <- c("Resp","Freq")
+    freq.temp <- dplyr::mutate(freq.temp, Prop = Freq / cur.n)
+    
+    if (n.rsp %% 2 != 0) {
+      freq.temp$Resp <- plyr::revalue(freq.temp$Resp, c(
+        "-3"="AvgCat.n3","-2"="AvgCat.n2","-1"="AvgCat.n1","0"="AvgCat.0",
+        "1"="AvgCat.1","2"="AvgCat.2","3"="AvgCat.3"), warn_missing=F)
+    } else {
+      freq.temp$Resp <- plyr::revalue(freq.temp$Resp, c(
+        "-2.5"="AvgCat.n3","-1.5"="AvgCat.n2","-0.5"="AvgCat.n1",
+        "0"="AvgCat.0","0.5"="AvgCat.1","1.5"="AvgCat.2","2.5"="AvgCat.3"), 
+        warn_missing=F)
+    }
+    
+    freq.wide.temp <- tidyr::pivot_wider(
+      dplyr::select(freq.temp,-c("Freq")), names_from = "Resp", 
+      values_from = "Prop") %>% as.data.frame()
+    
+    if (!all(colnames(allitems.freq) %in% colnames(freq.wide.temp))) {
+      miss.cols <- colnames(allitems.freq)[which(
+        !colnames(allitems.freq) %in% colnames(freq.wide.temp))]
+      freq.wide.temp[,miss.cols] <- 0 # IMPORTANT THAT THIS IS 0!!! 
+    }
+    allitems.freq <- rbind(allitems.freq, freq.wide.temp)
+    #   Make sure that if the response option SHOULD be missing that it is (not 0):
+    if (n.rsp < length(cols.avgcat)) {
+      if (n.rsp==5) {
+        rsp.cols.miss <- c("AvgCat.n3","AvgCat.3")
+      } else if (n.rsp==4) {
+        rsp.cols.miss <- c("AvgCat.n3","AvgCat.0","AvgCat.3")
+      } else if (n.rsp==6) {
+        rsp.cols.miss <- c("AvgCat.0")
+      } else if (n.rsp==3) {
+        rsp.cols.miss <- c("AvgCat.n3","AvgCat.3","AvgCat.n2","AvgCat.2")
+      }
+      allitems.freq[,rsp.cols.miss] <- NA
+    }
+    
+    
+    # By-Item Info - PROP. RESP. OUTPUT:
+    temp.nrsp.out[item.num,"Item"] <- item.lab
+    temp.nrsp.out[item.num,"Item.Skew.YN"] <- ifelse(
+      item.num %in% cur.skew.items.vec, yes = 1, no = 0)
+    temp.nrsp.out[item.num, b.cols] <- new.item.params.df[item.num, b.cols]
+    temp.nrsp.out[item.num, "Actual.Item.LocMean"] <- rowMeans(
+      new.item.params.df[item.num, b.cols], na.rm = T)
+    #   Response proportions:
+    freq.temp.mod <- freq.temp
+    freq.temp.mod$Resp <- gsub(freq.temp.mod$Resp, fixed = T, 
+                               pattern = "Avg", replacement = "")
+    cat.cols <- cols.nrsp[which(grepl(cols.nrsp, fixed = T, pattern = "Cat."))]
+    for (cur.cat in cat.cols) { 
+      if (cur.cat %in% freq.temp.mod$Resp) {
+        temp.nrsp.out[item.num, cur.cat] <- freq.temp.mod[which(
+          freq.temp.mod$Resp==cur.cat),"Prop"]
+      } else {
+        temp.nrsp.out[item.num, cur.cat] <- 0
+      }
+    }
+    #   Make sure that if the response option SHOULD be missing that it is (not 0):
+    if (n.rsp < length(cols.avgcat)) {
+      if (n.rsp==5) {
+        rsp.cols.miss <- c("Cat.n3","Cat.3")
+      } else if (n.rsp==4) {
+        rsp.cols.miss <- c("Cat.n3","Cat.0","Cat.3")
+      } else if (n.rsp==6) {
+        rsp.cols.miss <- c("Cat.0")
+      } else if (n.rsp==3) {
+        rsp.cols.miss <- c("Cat.n3","Cat.3","Cat.n2","Cat.2")
+      }
+      temp.nrsp.out[,rsp.cols.miss] <- NA
+    }
+    
+  } #end loop through items
+  
+  
+  
+  # Save by-item response proportions:
+  all.nrsp.out <- rbind(all.nrsp.out, temp.nrsp.out)
+  
+  
+  
+  # Compute & Save AVERAGE response proportions:
+  allitems.freq.avg <- as.data.frame(t(colMeans(allitems.freq, na.rm = T)))
+  allitems.freq.avg <- allitems.freq.avg[,cols.avgcat]
+  
+  #   SAVE THAT IN OUTPUT TABLE:
+  temp.out[1,cols.avgcat] <- allitems.freq.avg[,cols.avgcat]
+  
+  
+  
+  
+  
+  # (SCORE PROPs) Compt prop in each or highest/lowest (& mid) possible score: - ####
+  # --- Averaged / Categories (Main Output): ----------------------------------- ####
+  
+  
+  prop.lowest.score <- length(unique(subset(
+    dat, TotScore.Sum == lowest.poss.sum.score)$USUBJID)) / n.size
+  prop.highest.score <- length(unique(subset(
+    dat, TotScore.Sum == highest.poss.sum.score)$USUBJID)) / n.size
+  
+  #   Include middle scores too:
+  prop.mid.score <- length(unique(subset(
+    dat, TotScore.Sum != highest.poss.sum.score & 
+      TotScore.Sum != lowest.poss.sum.score)$USUBJID)) / n.size
+  
+  
+  
+  
+  
+  # Save that Score Proportions in (Main) Output: --- #
+  
+  #   Low, High, & Mid Scores at BL and Final (no groups):
+  temp.out[1,"Prop.LoScore"] <- prop.lowest.score
+  temp.out[1,"Prop.HiScore"] <- prop.highest.score
+  temp.out[1,"Prop.MiScore"] <- prop.mid.score
+  
+  
+  
+  
+  
+  # --- Per EACH Possible Score Value (By-Score Proportions Output): ----------- ####
+  
+  
+  
+  # Get counts & proportions for EACH possible score:
+  all.poss.sum.score.vec <- all.poss.sum.scores
+  score.out.temp <- as.data.frame(matrix(NA, ncol = length(cols.score), 
+                                         nrow = length(all.poss.sum.score.vec)))
+  colnames(score.out.temp) <- cols.score
+  
+  
+  # Loop:
+  for (cur.score.val in all.poss.sum.score.vec) {
+    
+    index.cur <- which(all.poss.sum.score.vec==cur.score.val)
+    score.out.temp[index.cur,"Score.Val"] <- cur.score.val
+    
+    score.out.temp[index.cur,"Count"] <- length(unique(subset(
+      dat, TotScore.Sum==cur.score.val)$USUBJID))
+    score.out.temp[index.cur,"Prop"] <- 
+      score.out.temp[index.cur,"Count"] / n.size
+    
+  } # end of loop through all.poss.sum.score.vec
+  
+  
+  
+  
+  
+  # (PROP >X% ITEMS ENDORSE LOW/HIGH) Get Sample Prop Endors Lo/Hi >X% Items: -- ####
+  
+  
+  item.vec <- item.name.vec 
+  
+  
+  
+  
+  # Make a long-form (by items) df & indicate lowest, middle, highest responses: --- #
+  
+  keep.cols <- unique(c("USUBJID", item.vec))
+  dat.long <- tidyr::pivot_longer(dplyr::select(
+    dat, all_of(keep.cols)), cols=all_of(item.vec), names_to = "Item", 
+    values_to = "Response") %>% as.data.frame()
+  
+  if (n.rsp==7) {
+    dat.long <- dplyr::mutate(dat.long, Categ = dplyr::case_when(
+      Response == -3 ~ "Lowest", 
+      Response == 3 ~ "Highest", 
+      Response > -3 & Response < 3 ~ "Middle" )) %>% as.data.frame()
+  } else if (n.rsp==6) {
+    dat.long <- dplyr::mutate(dat.long, Categ = dplyr::case_when(
+      Response == -2.5 ~ "Lowest", 
+      Response == 2.5 ~ "Highest", 
+      Response > -2.5 & Response < 2.5 ~ "Middle" )) %>% as.data.frame()
+  } else if (n.rsp==5) {
+    dat.long <- dplyr::mutate(dat.long, Categ = dplyr::case_when(
+      Response == -2 ~ "Lowest", 
+      Response == 2 ~ "Highest", 
+      Response > -2 & Response < 2 ~ "Middle" )) %>% as.data.frame()
+  } else if (n.rsp==4) {
+    dat.long <- dplyr::mutate(dat.long, Categ = dplyr::case_when(
+      Response == -1.5 ~ "Lowest", 
+      Response == 1.5 ~ "Highest", 
+      Response > -1.5 & Response < 1.5 ~ "Middle" )) %>% as.data.frame()
+  } else if (n.rsp==3) {
+    dat.long <- dplyr::mutate(dat.long, Categ = dplyr::case_when(
+      Response == -1 ~ "Lowest", 
+      Response == 1 ~ "Highest", 
+      Response > -1 & Response < 1 ~ "Middle" )) %>% as.data.frame()
+  }
+  
+  
+  # COUNT for how many items each person endorsed highest or lowest?:
+  hilo.sum.df <- dat.long %>% 
+    dplyr::summarise(
+      .by = all_of(unique(c("USUBJID","Categ"))), 
+      CountItms = length(unique(Item)) ) %>% as.data.frame()
+  
+  #   Ensure all NA's are Zero's!:
+  #     Pivot wider by category of response (low, middle, high):
+  hilo.sum.wddf <- pivot_wider(
+    hilo.sum.df, names_from = all_of("Categ"), 
+    values_from = all_of("CountItms")) %>% as.data.frame()
+  #     Fill in NA's with Zero's:
+  for (ct.col in colnames(hilo.sum.wddf)[which(!colnames(
+    hilo.sum.wddf)=="USUBJID")]) {
+    hilo.sum.wddf[which(is.na(hilo.sum.wddf[[ct.col]])), ct.col] <- 0
+  }
+  
+  #   Pivot back to longer:
+  long.cols <- colnames(hilo.sum.wddf)[which(!colnames(
+    hilo.sum.wddf)=="USUBJID")]
+  hilo.sum.df <- tidyr::pivot_longer(
+    hilo.sum.wddf, cols = all_of(long.cols), names_to = "Categ", 
+    values_to = "CountItms") %>% as.data.frame()
+  #     Remove the wide-form version to save some memory:
+  rm(list = "hilo.sum.wddf")
+  
+  #   Remove middles - AFTER ENSURING ALL NA's ARE ZERO's!:
+  length(unique(hilo.sum.df$USUBJID))
+  hilo.sum.df <- subset(hilo.sum.df, Categ != "Middle")
+  length(unique(hilo.sum.df$USUBJID))
+  
+  
+  # Compute *Items* Prop. each person endorsed highest or lowest?:
+  #    (that is, proportion out of the total items in the instrument)
+  hilo.sum.df <- dplyr::mutate(
+    hilo.sum.df, PropItms = CountItms / n.items ) %>% as.data.frame()
+  
+  
+  # Indicate when endorsed lowest/highest response for X%/prop of items:
+  for (prop.gt in propgt.itmhilo.vec) {
+    new.col <- paste0("PropItms_Gt__", prop.gt) 
+    if (prop.gte.itmhilo) {
+      hilo.sum.df <- dplyr::mutate(
+        hilo.sum.df, "{new.col}" := dplyr::case_when(
+          PropItms >= prop.gt ~ 1, 
+          PropItms < prop.gt ~ 0 )) %>% as.data.frame()
+    } else {
+      hilo.sum.df <- dplyr::mutate(
+        hilo.sum.df, "{new.col}" := dplyr::case_when(
+          PropItms > prop.gt ~ 1, 
+          PropItms <= prop.gt ~ 0 )) %>% as.data.frame()
+    }
+  } # end loop [prop.gt in propgt.itmhilo.vec]
+  
+  
+  # Make long by the X%/prop of items:
+  long.cols <- colnames(hilo.sum.df)[which(
+    stringr::str_detect(colnames(hilo.sum.df), pattern = "^PropItms_Gt"))]
+  hilo.sum.df <- tidyr::pivot_longer(
+    hilo.sum.df, cols = all_of(long.cols), names_to = c(".value","GtPropVal"), 
+    names_sep = "__") %>% as.data.frame()
+  
+  #   Make 'GtPropVal' numeric:
+  hilo.sum.df$GtPropVal <- as.numeric(hilo.sum.df$GtPropVal)
+  
+  
+  # Compute *Sample* Proportions:
+  grpby.vars.cur <- c("Categ","GtPropVal")
+  propsamp.gthilo.df <- hilo.sum.df %>% dplyr::summarise(
+    .by = all_of(grpby.vars.cur), 
+    Prop.Sample = mean(PropItms_Gt, na.rm = T) ) %>% as.data.frame()
+  
+  
+  
+  # Add that to main output!:
+  for (prop.gt in unique(propsamp.gthilo.df$GtPropVal)) {
+    perc.gt <- prop.gt * 100
+    end.str <- paste0(perc.gt,"Itms")
+    temp.out[1,paste0("Prop.LoRsp_Gt",end.str)] <- propsamp.gthilo.df[which(
+      propsamp.gthilo.df$GtPropVal == prop.gt & 
+        propsamp.gthilo.df$Categ == "Lowest"),"Prop.Sample"]
+    temp.out[1,paste0("Prop.HiRsp_Gt",end.str)] <- propsamp.gthilo.df[which(
+      propsamp.gthilo.df$GtPropVal == prop.gt & 
+        propsamp.gthilo.df$Categ == "Highest"),"Prop.Sample"]
+  } # end loop [prop.gt in unique(propsamp.gthilo.df$GtPropVal)]
+  
+  
+  
+  
+  
+  # Finalize Output Tables & Data DF: ------------------------------------------ ####
+  # --- Put CONDITIONS Info into By-Item Response Proportions Output Table: ---- ####
+  
+  # First set of condition info - PROP. RESP. OUTPUT:
+  all.nrsp.out[,"Repl"] <- repl
+  all.nrsp.out[,"Seed"] <- paste0(seed.cur, collapse = "; ")
+  all.nrsp.out[,"N.Items"] <- n.items
+  all.nrsp.out[,"N.Items.Skew"] <- n.items.sk
+  all.nrsp.out[,"Prop.Items.Skew"] <- prop.items.sk
+  all.nrsp.out[,"Itm.Skew.Amt"] <- skew.items.amt
+  
+  all.nrsp.out[,"Item.Ints.Center.Range"] <- item.ints.range
+  if (round(item.ints.range, digits = 3) != round(ltnt.sd, digits = 3)) {
+    all.nrsp.out[,"Params.Which"] <- paste0(
+      params.which,"_",item.ints.range,"IntsCntrRng")
+  } else { all.nrsp.out[,"Params.Which"] <- params.which }
+  
+  all.nrsp.out[,"N.Resp"] <- n.rsp
+  all.nrsp.out[,"Which.Skew"] <- which.skew
+  all.nrsp.out[,"Latent.Mean.Pop"] <- gen.ltnt.mean
+  all.nrsp.out[,"Latent.SD.Pop"] <- ltnt.sd
+  all.nrsp.out[,"Err.SD"] <- err.sd
+  
+  # Second set of condition info - PROP. RESP. OUTPUT:
+  all.nrsp.out[,"Skewed.Items"] <- paste0(cur.skew.items.vec, collapse = ", ")
+  all.nrsp.out[,"Item.LocMean"] <- cur.loc.mean
+  all.nrsp.out[,"Item.NotSkew.Ints"] <- paste0(dplyr::select(
+    orig.item.params.df, all_of(b.cols)),collapse = "; ")
+  
+  
+  
+  
+  
+  # --- Put CONDITIONS Info into By-SCORE Proportions Output Table: ------------ ####
+  
+  # First set of condition info:
+  score.out.temp[,"Repl"] <- repl
+  score.out.temp[,"Seed"] <- paste0(seed.cur, collapse = "; ")
+  score.out.temp[,"N.Items"] <- n.items
+  score.out.temp[,"N.Items.Skew"] <- n.items.sk
+  score.out.temp[,"Prop.Items.Skew"] <- prop.items.sk
+  score.out.temp[,"Itm.Skew.Amt"] <- skew.items.amt
+  
+  score.out.temp[,"Item.Ints.Center.Range"] <- item.ints.range
+  if (round(item.ints.range, digits = 3) != round(ltnt.sd, digits = 3)) {
+    score.out.temp[,"Params.Which"] <- paste0(
+      params.which,"_",item.ints.range,"IntsCntrRng")
+  } else { score.out.temp[,"Params.Which"] <- params.which }
+  
+  score.out.temp[,"N.Resp"] <- n.rsp
+  score.out.temp[,"Which.Skew"] <- which.skew
+  score.out.temp[,"Latent.Mean.Pop"] <- gen.ltnt.mean
+  score.out.temp[,"Latent.SD.Pop"] <- ltnt.sd
+  score.out.temp[,"Err.SD"] <- err.sd
+  
+  # Second set of condition info:
+  score.out.temp[,"Skewed.Items"] <- paste0(cur.skew.items.vec, collapse = ", ")
+  score.out.temp[,"Item.LocMean"] <- cur.loc.mean
+  score.out.temp[,"Item.NotSkew.Ints"] <- paste0(dplyr::select(
+    orig.item.params.df, all_of(b.cols)),collapse = "; ")
+  
+  
+  
+  
+  
+  # --- Put CONDITIONS Info into ACTUAL DATA DF: ------------------------------- ####
+  
+  
+  dat$Repl <- repl
+  dat$Repl <- paste0(seed.cur, collapse = "; ")
+  dat$N.Items <- n.items
+  dat$N.Items.Skew <- n.items.sk
+  dat$Prop.Items.Skew <- prop.items.sk
+  dat$Itm.Skew.Amt <- skew.items.amt
+  
+  dat$Item.Ints.Center.Range <- item.ints.range
+  if (round(item.ints.range, digits = 3) != round(ltnt.sd, digits = 3)) {
+    dat$Params.Which <- paste0(
+      params.which,"_",item.ints.range,"IntsCntrRng")
+  } else { dat$Params.Which <- params.which }
+  
+  dat$N.Resp <- n.rsp
+  dat$Which.Skew <- which.skew
+  dat$Latent.SD.Pop <- ltnt.sd
+  dat$Latent.Mean.Pop <- gen.ltnt.mean
+  dat$Err.SD <- err.sd
+  dat$Skewed.Items <- paste0(cur.skew.items.vec, collapse = ", ")
+  dat$Item.LocMean <- cur.loc.mean
+  
+  
+  
+  
+  
+  # Return the results using the custom class: --------------------------------- ####
+  
+  result <- resultsAndData()
+  result$resultOut <- temp.out
+  result$resultOut2 <- all.nrsp.out
+  result$resultOut3 <- score.out.temp
+  result$resultData <- dat
+  return(result)
+  
+  
+  
+  
+  
+} #end function [flrcl.longall.prll.fntn]
+
+
+
+
+
+# Simulation or Other Parameters: ---------------------------------------------- ####
+# --- General or Common Parameters: -------------------------------------------- ####
+
+
+
+
+# General Simulation Parameters: --- #
+
+save.prefix.p1 <- "FlrCl_"
+save.prefix.pf <- "_CS" 
+
+# Simulation properties:
+sd.strt <- 140720261 
+n.repls <- 5 # 500 
+dat.rpls <- n.repls
+save.dat <- TRUE # # TRUE or FALSE # 
+temp.save.div <- 4 
+
+#   Parallel properties:
+no_cores <- detectCores() *(1/2) # -1 # # use cores minus some of available
+no_cores <- round(no_cores)
+if (no_cores >= detectCores()) {
+  warning(paste0(
+    "@no_cores (",no_cores,") is >= total number of possible cores (",
+    detectCores(),") --\n  Subtracting 1 from @no_cores, resulting in: ",
+    (no_cores-1)))
+  no_cores <- no_cores - 1
+}
+
+
+# Sets of Parameters:
+params.src.vec <- c("Synthetic91CI","Synthetic975CI") 
+
+#   Update 'save.prefix' to include that info:
+save.prefix <- paste0(save.prefix.p1, stringr::str_remove_all(
+  stringr::str_remove_all(stringr::str_replace(paste0(
+    params.src.vec, collapse = ","), pattern = "Synthetic", replacement = "Sy"), 
+    pattern = "CI"), pattern = "Synthetic"), save.prefix.pf)
+
+#   Choices of numbers of items & responses for each parameters set:
+synth.nitems.choice <- c(5,10,20) 
+synth.nrsp.choice <- c(4,5,6,7) 
+
+
+# Initialize some objects:
+mean.loc.df.list <- NULL
+n.items.vec <- NULL; n.rsp.vec <- NULL
+
+
+
+
+# Sample & Theta (Latent Var) Info: --- #
+
+
+# Sample Info:
+n.size <- 500 # FULL sample size 
+
+
+# Latent Distribution Info:
+gen.ltnt.mean <- 0 
+ltnt.sd <- 1
+#   Error:
+err.mean <- 0
+err.sd <- ltnt.sd *0.75
+#   Intended mean location of items:
+desired.loc.mn <- gen.ltnt.mean 
+
+
+
+
+# Study Design & Shifting/'Skewing' of Instrument Info: --- #
+
+
+# Info about Shifting/'Skewing' of Instrument:
+
+#   In aligned conditions, proportion of items (in instrument) have perfectly
+#       aligned item response thresholds?:
+prop.items.centered <- 0.2
+
+#   How much to vary the item centers by within an instrument:
+item.ints.range.vec <- c(ltnt.sd, ltnt.sd*2)
+item.ints.hfrng.vec <- item.ints.range.vec * 0.5
+# item.ints.range <- ltnt.sd*2 # ltnt.sd # 1.5 # 0.75 # 
+# item.ints.hfrng <- item.ints.range * 0.5
+
+#   Proportion of items (in instrument) to 'skew'/shift response thresholds:
+prop.items.skew.all <- sort(unique(c(seq(from = 0, to = 1, by = 0.20), 0.50)))
+#   ^putting 0 here (instead of in skew.items.amt.vec) is MORE EFFICIENT (fewer overall conditions)
+
+#   How much to 'skew'/shift items by, when they are 'skewed'/shifted?:
+skew.items.amt.vec <- unique(c(
+  seq(from = desired.loc.mn, by = -1*(ltnt.sd*0.5), length.out = 4),
+  desired.loc.mn-(3*ltnt.sd)))
+skew.items.amt.vec <- skew.items.amt.vec[-which(skew.items.amt.vec==0)]
+#   ^*don't* need 0 *here* b/c it's already in @prop.items.skew.all !
+
+#   How to choose which items of an instrument to shift/skew:
+which.skew.vec <- "random" # "middle" #  
+
+
+
+
+# Output Info / Choices: --- #
+
+# Proportions by which to examine whether people endorsed highest/lowest
+#   response option for X prop of items?:
+propgt.itmhilo.vec <- c(0.50, 0.75, 0.90)
+
+
+
+
+
+# --- Synthetic Items/Instrument Parameters: ----------------------------------- #### 
+
+
+# General Synthetic Params Instrument Info:
+synth.nrsp <- synth.nrsp.choice
+synth.nitms <- synth.nitems.choice
+n.items.centered.vec <- synth.nitms * prop.items.centered
+if (any(n.items.centered.vec %% 1 != 0)) {
+  stop(paste0("Check number of items and proportion of items centered for ",
+              "Synthetic item params!")) }
+if (exists("n.rsp.vec")) { n.rsp.vec <- c(n.rsp.vec, synth.nrsp)
+} else { n.rsp.vec <- synth.nrsp }
+if (exists("n.items.vec")) { n.items.vec <- c(n.items.vec, synth.nitms)
+} else { n.items.vec <- synth.nitms }
+
+
+# Get just the Synthetic Parameters:
+params.synth.vec <- params.src.vec[which(stringr::str_detect(
+  params.src.vec, pattern = "Synthetic.+"))]
+
+
+# Loop through the Synthetic Params & Range of mean item locations:
+synth.all.params.list <- list()
+sep.chr <- "_"
+for (item.ints.hfrng in item.ints.hfrng.vec) {
+  item.ints.range <- item.ints.range.vec[which(
+    item.ints.hfrng.vec == item.ints.hfrng)]
+  for (params.cur in params.synth.vec) {
+    
+    prefix <- paste0(params.cur, sep.chr, item.ints.range)
+    
+    # Extract Relevant Value from Param Name:
+    if (stringr::str_detect(
+      params.cur, pattern = "Synthetic\\d{2,4}CI|Synth\\d{2,4}CI")) {
+      prop.cur <- as.numeric(stringr::str_replace_all(
+        params.cur, pattern = "Synthetic(\\d{2,4})CI|Synth(\\d{2,4})CI", 
+        replacement = "\\1\\2"))
+      numsds.cur <- NULL
+      
+      # Fix so that prop.cur is *actually* a proportion:
+      if (prop.cur > 1) {
+        ct.zeros <- stringr::str_length(as.character(prop.cur))
+        div.num <- as.numeric(paste0(c("1",rep(0, ct.zeros)), collapse = ""))
+        prop.cur <- prop.cur / div.num
+      }
+      
+    } else if (stringr::str_detect(
+      params.cur, pattern = "Synthetic\\d{2,4}SDs?|Synth\\d{2,4}SDs?")) {
+      numsds.cur <- as.numeric(stringr::str_replace_all(
+        params.cur, pattern = "Synthetic(\\d{2,4})SDs?|Synth(\\d{2,4})SDs?", 
+        replacement = "\\1\\2"))
+      prop.cur <- NULL
+    }
+    
+    # Item Intercepts / Response Category Thresholds:
+    intercepts <- vector(mode = "list", length = length(synth.nrsp))
+    for (n.cat.cur in synth.nrsp) {
+      thresh.cur <- thresh.center.fntn(
+        prop.midcateg = prop.cur, 
+        numsds.midcateg = numsds.cur, 
+        n.categ = n.cat.cur, 
+        pop.mu = gen.ltnt.mean, 
+        pop.sd = ltnt.sd, 
+        n.digits = 2 )
+      intercepts[[which(synth.nrsp==n.cat.cur)]] <- thresh.cur+desired.loc.mn
+      names(intercepts)[which(synth.nrsp==n.cat.cur)] <- as.character(n.cat.cur)
+    }
+    
+    synth.params.list.cur <- vector(
+      mode = "list", length = (length(synth.nrsp)*length(synth.nitms)) )
+    
+    
+    # Loop through Numbers of Items:
+    count <- 0
+    for (cur.nitm in synth.nitms) {
+      
+      n.items.centered <- n.items.centered.vec[which(synth.nitms==cur.nitm)]
+      itm.ints.gen.seq <- seq(
+        from = (desired.loc.mn-item.ints.hfrng), 
+        to = (desired.loc.mn+item.ints.hfrng),
+        length.out = (cur.nitm-n.items.centered) )
+      if (length(itm.ints.gen.seq) %% 2 != 0) {
+        warning(paste0("this code set-up works if there is an even number of ",
+                       "not-centered items - currently it is odd"))}
+      
+      itm.ints.gen.mean <- sort(c(
+        rep(desired.loc.mn, times = n.items.centered), itm.ints.gen.seq ))
+      
+      
+      # Loop through the numbers of response categories:
+      for (cur.nrsp in synth.nrsp) {
+        cur.new.name <- paste0(prefix, sep.chr, cur.nitm, sep.chr, cur.nrsp)
+        
+        cur.mat <- matrix(
+          rep(intercepts[[as.character(cur.nrsp)]], times = cur.nitm),
+          nrow = cur.nitm, ncol = length(intercepts[[as.character(cur.nrsp)]]), 
+          byrow = T)
+        cur.mat2 <- apply(cur.mat, MARGIN = 2, FUN = "+", t(itm.ints.gen.mean))
+        
+        cur.params.df <- as.data.frame(cur.mat2)
+        colnames(cur.params.df) <- paste0("b",1:ncol(cur.params.df))
+        cur.params.df <- cbind(data.frame("Item" = paste0("Item_",1:cur.nitm)),
+                               cur.params.df)
+        
+        # Compute each item's mean location:
+        b.cols <- colnames(cur.params.df)[which(grepl(
+          colnames(cur.params.df), pattern = "(b)\\d{1}"))]
+        cur.params.df <- dplyr::mutate(
+          cur.params.df, Item.LocMean = rowMeans(dplyr::across(
+            all_of(b.cols)), na.rm = T)) %>% as.data.frame()
+        
+        # Compute the whole instrument's mean location:
+        cur.loc.mn <- mean(cur.params.df$Item.LocMean, na.rm = T)
+        cur.params.df$Instr.LocMean <- cur.loc.mn
+        
+        # Check:
+        if (!round(cur.loc.mn, digits = 5)==desired.loc.mn) {
+          stop(paste0("Check ",prefix," item intercepts! Instrument mean item ",
+                      "location is not ",desired.loc.mn," (",cur.nitm,
+                      " num. items and ",cur.nrsp," num. responses)")) }
+        
+        # Put into the synthetic parameter list and give a name:
+        count <- count + 1
+        synth.params.list.cur[[count]] <- cur.params.df
+        names(synth.params.list.cur)[count] <- cur.new.name
+        
+      } #end loop through numbers of response categories
+      
+    }
+    
+    if (length(params.synth.vec) > 1) {
+      synth.all.params.list <- c(
+        synth.all.params.list, synth.params.list.cur)
+    } else {
+      synth.all.params.list <- synth.params.list.cur
+    }
+    
+  } # end loop through synth params [params.cur in params.synth.vec]
+}
+
+
+
+
+
+# --- Finalize Conditions: ----------------------------------------------------- ####
+
+
+
+# Combine intercepts, n.resp, n.items info: --- #
+
+
+# List of Item Intercepts / Response Category Thresholds:
+all.itmparams.list <- synth.all.params.list
+
+
+# DF of Synthetic Params, Number of Items, and Number of Response Categories:
+synth.prefix <- params.src.vec[which(stringr::str_detect(
+  params.src.vec, pattern = "Synthetic.+"))]
+tot.lngth <- length(synth.nitms) * length(synth.nrsp) * 
+  length(item.ints.range.vec) * length(synth.prefix)
+
+params.info.df <- data.frame(
+  "Params.Which" = rep(
+    synth.prefix, length.out = tot.lngth, 
+    each = (length(synth.nitms)*length(synth.nrsp)*
+              length(item.ints.range.vec)) ), 
+  "Item.Ints.Center.Range" = rep(
+    item.ints.range.vec, length.out = tot.lngth, 
+    each = (length(synth.nitms)*length(synth.nrsp)) ), 
+  "N.Items" = rep(synth.nitms, each = length(synth.nrsp), 
+                  length.out = tot.lngth),
+  "N.Resp" = rep(synth.nrsp, each = 1, length.out = tot.lngth))
+
+
+
+
+# Refine Parameters / Conditions Reliant on Prior Choices: --- #
+
+
+# How many / proportion of items skewed?:
+cols <- c("N.Items","Prop.Skew.Items","N.Skew.Items")
+prop.num.items.skew.df <- as.data.frame(matrix(
+  NA, nrow = 0, ncol = length(cols)))
+colnames(prop.num.items.skew.df) <- cols
+for (cur.nitms in unique(params.info.df$N.Items)) {
+  cur.prop.skew <- prop.items.skew.all[(prop.items.skew.all*cur.nitms) %% 1 ==0]
+  cur.n.skew <- cur.prop.skew * cur.nitms
+  temp.df <- data.frame(
+    "N.Items" = rep(cur.nitms, times = length(cur.prop.skew)),
+    "Prop.Skew.Items" = cur.prop.skew,
+    "N.Skew.Items" = cur.n.skew)
+  prop.num.items.skew.df <- rbind(prop.num.items.skew.df, temp.df)
+}
+
+#   DF that combines params.info.df with prop.num.items.skew.df:
+all.params.info.df <- dplyr::full_join(
+  params.info.df, prop.num.items.skew.df, by = "N.Items", 
+  relationship = "many-to-many")
+#       NOTE: having NO skew amount is done via having 0 skewed/shifted items 
+#             INSTEAD of via skew.items.amt.vec (more efficient this way rather than reversed)
+
+
+# Also add skew.items.amt.vec onto the all.params.info.df:
+#    (to avoid redundant condition combos)
+tot.lngth <- length(unique(all.params.info.df$Params.Which))*
+  length(skew.items.amt.vec)
+skew.amt.df <- data.frame(
+  "Params.Which" = rep(unique(all.params.info.df$Params.Which), 
+                       each = length(skew.items.amt.vec), length.out = tot.lngth),
+  "Itm.Skew.Amt" = rep(skew.items.amt.vec, each = 1, length.out = tot.lngth))
+all.params.info.df <- dplyr::full_join(
+  all.params.info.df, skew.amt.df, by = "Params.Which", 
+  relationship = "many-to-many") %>% as.data.frame()
+#   Remove the redundant condition combinations:
+sort(unique(all.params.info.df$N.Skew.Items))
+sort(unique(all.params.info.df$Itm.Skew.Amt))
+min.sk.amt <- min(unique(all.params.info.df$Itm.Skew.Amt), na.rm = T)
+all.params.info.df <- subset(
+  all.params.info.df, !(N.Skew.Items==0 & Itm.Skew.Amt!=min.sk.amt))
+
+
+# Make Itm.Skew.Amt==0 when N.Skew.Items==0:
+all.params.info.df <- dplyr::mutate(
+  all.params.info.df, Itm.Skew.Amt = dplyr::case_when(
+    N.Skew.Items==0 & Itm.Skew.Amt!=0 ~ 0,
+    !(N.Skew.Items==0 & Itm.Skew.Amt!=0) ~ Itm.Skew.Amt ) ) %>% as.data.frame()
+
+
+
+
+# Re-order some of the big df: --- #
+
+# Re-order columns:
+prm.cols.ord <- c(
+  "Params.Which","Item.Ints.Center.Range","N.Items","N.Skew.Items",
+  "Prop.Skew.Items","Itm.Skew.Amt","N.Resp")
+if (!length(prm.cols.ord)==length(colnames(all.params.info.df)) |
+    !all(colnames(all.params.info.df) %in% prm.cols.ord) |
+    !all(prm.cols.ord %in% colnames(all.params.info.df))) {
+  stop("Check re-ordering of columns in all.params.info.df!") }
+all.params.info.df <- dplyr::select(
+  all.params.info.df, all_of(prm.cols.ord)) %>% as.data.frame()
+
+# Re-order rows:
+all.params.info.df$Params.Which <- factor(
+  all.params.info.df$Params.Which, levels = params.src.vec)
+sort(unique(all.params.info.df$Params.Which))
+nrow(all.params.info.df)
+all.params.info.df <- all.params.info.df[order(
+  all.params.info.df$Item.Ints.Center.Range, all.params.info.df$Params.Which, 
+  all.params.info.df$N.Items, all.params.info.df$N.Skew.Items, 
+  all.params.info.df$Itm.Skew.Amt, all.params.info.df$N.Resp),] 
+nrow(all.params.info.df)
+all.params.info.df$Params.Which <- as.character(all.params.info.df$Params.Which)
+unique(all.params.info.df$Params.Which)
+
+#   Make sure to re-set row numbers after re-ordering!:
+rownames(all.params.info.df) <- NULL
+
+# Check for extra / duplicate rows!:
+nrow.bef <- nrow(all.params.info.df)
+all.params.info.df <- dplyr::distinct(all.params.info.df) %>% as.data.frame()
+if (nrow(all.params.info.df) < nrow.bef) {
+  stop("Check whether all condition-combos are present in @all.params.info.df!")
+}
+
+
+
+
+
+# Simulate in Parallel Loop: --------------------------------------------------- ####
+
+
+RNGkind("L'Ecuyer-CMRG")
+set.seed(seed = sd.strt, kind = "L'Ecuyer-CMRG")
+
+
+
+
+
+# --- Set up output & Count total number of conditions & Conds in output name: - ####
+
+
+
+
+# IF RELEVANT - Create a place to save the dataframes of each condition: --- #
+
+if (save.dat) { dat.all <- NULL; dat.temp <- NULL }
+
+
+
+
+# Total number of conditions: --- #
+
+tot.num.conds <- nrow(all.params.info.df) * length(which.skew.vec)
+
+conds.msg <- paste0(
+  "Total number of conditions: ",tot.num.conds,"\n   (times ",n.repls,
+  " replications)\n   (",no_cores," cores planned to use)\n ",
+  "Parameter sets: ",length(unique(all.params.info.df$Params.Which)),
+  " [",paste0(unique(all.params.info.df$Params.Which), collapse = " ; "),"]\n ",
+  "Range of item intercepts: ",length(unique(
+    all.params.info.df$Item.Ints.Center.Range))," [",paste0(unique(
+      all.params.info.df$Item.Ints.Center.Range), collapse = " ; "),"]\n ",
+  "Item skew amounts: ",length(unique(all.params.info.df$Itm.Skew.Amt)),
+  " [",paste0(unique(all.params.info.df$Itm.Skew.Amt), collapse = " ; "),"]\n ")
+message(conds.msg)
+
+
+
+
+# Common Condition or ID Columns (across output df's): --- #
+
+comm.cond.cols <- c(
+  "Repl","Seed","Seed.Start","Params.Which","N.Items","N.Items.Skew",
+  "Prop.Items.Skew","Itm.Skew.Amt","N.Resp","Which.Skew","Skewed.Items",
+  "Latent.Mean.Pop","Latent.SD.Pop","Err.SD","Item.LocMean","Item.NotSkew.Ints",
+  "Item.Ints.Center.Range" )
+
+
+
+# Condition column names & nicknames for output file saving:
+full.poss.nicknames <- c(
+  "Prm","IntC","SkwA","PrSk","NRsp","NItm","WhSk")
+full.poss.list <- list(
+  "Params.Which" = unique(all.params.info.df$Params.Which), 
+  "Item.Ints.Center.Range" = unique(all.params.info.df$Item.Ints.Center.Range), 
+  "Itm.Skew.Amt" = unique(all.params.info.df$Itm.Skew.Amt), 
+  "Prop.Items.Skew" = unique(all.params.info.df$Prop.Skew.Items), 
+  "N.Resp" = unique(all.params.info.df$N.Resp), 
+  "N.Items" = unique(all.params.info.df$N.Items), 
+  "Which.Skew" = which.skew.vec
+)
+
+params.ind <- which(stringr::str_detect(
+  names(full.poss.list), pattern = "Param"))
+vec.of.cond.vars <- c(names(full.poss.list)[params.ind])
+nicknames.cond.vars.vec <- c(full.poss.nicknames[params.ind])
+
+for (i in 1:length(full.poss.list)) {
+  if (i == params.ind) { next }
+  vec.cur <- full.poss.list[[i]]
+  if (length(vec.cur)>1) {
+    colnm.cur <- names(full.poss.list)[i]
+    nick.cur <- full.poss.nicknames[i]
+    vec.of.cond.vars <- c(vec.of.cond.vars, colnm.cur)
+    nicknames.cond.vars.vec <- c(nicknames.cond.vars.vec, nick.cur)
+  }
+}
+
+print.min.max.vec <- FALSE 
+
+
+
+
+# Place to save the PRIMARY output: --- #
+
+
+# Always collected cols:
+cols.out <- c(
+  
+  # Conditions information:
+  comm.cond.cols,
+  
+  # Information About Scores / Score Spread:
+  "Num.Poss.Scores","Lowest.Poss.SumScore","Highest.Poss.SumScore",
+  "Lowest.OrdVal","Highest.OrdVal","Prop.LoScore","Prop.HiScore","Prop.MiScore",
+  
+  
+  # Proportion of sample with >X% Items endorsing high/low responses:
+  "PropItms.GteOrGt", 
+  paste0("Prop.LoRsp_Gt",propgt.itmhilo.vec*100,"Itms"), 
+  paste0("Prop.HiRsp_Gt",propgt.itmhilo.vec*100,"Itms"), 
+  
+  
+  # Descriptives & Bias/Error:
+  
+  "Bias","BiasChg","Latent.Mean.Obs","Latent.Mean.ChgObs",
+  "TotScoreMean.Mean.Obs","TotScoreMean.Mean.ChgObs",
+  "AbsErr","AbsErrChg","BiasPoss","AbsErrPoss","BiasChgPoss","AbsErrChgPoss",
+  "TotScrMeanBestPoss.Mean.Obs","TotScrMeanBestPoss.Mean.ChgObs",
+  "TotScoreSum.Mean.Obs","WithinPersonItemSD.Mean.Obs",
+  "WithinPersonItemVar.Mean.Obs","Latent.Skew","TotScoreMean.Skew",
+  
+  # Average Response Categories:
+  "AvgCat.n3","AvgCat.n2","AvgCat.n1","AvgCat.0",
+  "AvgCat.1","AvgCat.2","AvgCat.3"
+)
+
+
+# Put together the Primary Output DF:
+cols.out <- c(cols.out, "Message")
+output <- as.data.frame(matrix(NA, nrow = 0, ncol = length(cols.out)))
+colnames(output) <- cols.out
+
+
+
+
+# Place to save the By-Item Response Proportions Output: --- #
+
+cols.nrsp <- c(
+  
+  # Conditions information:
+  comm.cond.cols,
+  
+  # Outcomes - BY ITEMs:
+  "Item","Item.Skew.YN",
+  paste0("b",1:(max(all.params.info.df$N.Resp)-1)),"Actual.Item.LocMean",
+  "Cat.n3","Cat.n2","Cat.n1","Cat.0","Cat.1","Cat.2","Cat.3" )
+
+# Put together the Item Response Proportions Output DF:
+out.nrsp <- as.data.frame(matrix(NA, nrow = 0, ncol = length(cols.nrsp)))
+colnames(out.nrsp) <- cols.nrsp
+
+
+
+
+# Place to save the By-SCORE Proportions Output: --- #
+
+cols.score <- c(
+  
+  # Conditions information:
+  comm.cond.cols,
+  
+  # Outcomes - BY SCORE VALUES:
+  "Score.Val","Count","Prop" )
+
+# Put together the Score Proportions Output DF:
+out.score <- as.data.frame(matrix(NA, nrow = 0, ncol = length(cols.score)))
+colnames(out.score) <- cols.score
+
+
+
+
+
+# --- LOOP & Simulate: --------------------------------------------------------- ####
+
+
+
+# LOOP:
+temp.ct <- 0
+cond.count <- 0
+start.time.all <- Sys.time()
+for (which.skew in which.skew.vec) {
+  
+  
+  # Loop through parameters options:
+  for (params.info.row in 1:nrow(all.params.info.df)) {
+    
+    new.seed.start <- .Random.seed
+    cond.count <- cond.count + 1
+    start.time.cond <- Sys.time()
+    
+    # Get info from all.params.info.df:
+    #    (params.which, n.items, n.items.sk, n.rsp, skew.items.amt)
+    params.which <- all.params.info.df[params.info.row,"Params.Which"]
+    item.ints.range <- all.params.info.df[
+      params.info.row,"Item.Ints.Center.Range"]
+    n.items <- all.params.info.df[params.info.row,"N.Items"]
+    n.items.sk <- all.params.info.df[params.info.row,"N.Skew.Items"]
+    prop.items.sk <- all.params.info.df[params.info.row,"Prop.Skew.Items"]
+    skew.items.amt <- all.params.info.df[params.info.row,"Itm.Skew.Amt"]
+    n.rsp <- all.params.info.df[params.info.row,"N.Resp"]
+    
+    # SKIP IF TOO MANY SKEWED ITEMS FOR THIS INSTRUMENT LENGTH:
+    if (n.items.sk > n.items) { next }
+    
+    # Get item parameters:
+    cur.params.name <- paste0(
+      params.which,"_",item.ints.range,"_",n.items,"_",n.rsp)
+    cur.item.params.df <- all.itmparams.list[[cur.params.name]]
+    
+    # Get current mean item location:
+    cur.loc.mean <- unique(cur.item.params.df$Instr.LocMean)
+    
+    
+    # Progress message:
+    #   Estimate time remaining:
+    cur.time <- Sys.time()
+    time.sofar <- cur.time - start.time.all
+    if (cond.count > 1) {
+      conds.complete <- cond.count-1
+      est.time.per.cond <- time.sofar / conds.complete
+      conds.left <- tot.num.conds - conds.complete
+      est.time.left <- est.time.per.cond * conds.left
+      est.endtime.all <- cur.time + est.time.left
+      est.time.left <- convert.unit.difftime(est.time.left)
+    }
+    time.sofar <- convert.unit.difftime(time.sofar)
+    #   Message:
+    msg.start <- paste0(length(unique(all.params.info.df$Params.Which)),
+                        " Parameters Sets")
+    spc.lng.cur <- "    "
+    spc.shr.cur <- "  "
+    msg.cur <- paste0(
+      "\n(",msg.start,")\nSTARTING: \n  ",
+      "Using: ",params.which," item response category thresholds\n",spc.shr.cur,
+      "On row ",params.info.row," of ",nrow(all.params.info.df),"\n",
+      spc.shr.cur,"for num. responses, skew amt., num./prop. skewed items, ",
+      "num. items,  which parameters, and range of instrument mean item ",
+      "locations\n",spc.lng.cur,
+      n.rsp," is num. responses\n",spc.lng.cur,
+      skew.items.amt," is amount items skewed by\n",spc.lng.cur,
+      n.items.sk," is num. skewed items (",prop.items.sk,
+      " is prop. skewed items)\n",spc.lng.cur,
+      n.items," is num. items in instrument\n",spc.shr.cur,
+      which.skew," is which skewed (",which(which.skew.vec==which.skew),
+      " / ",length(which.skew.vec),")\n",
+      "Starting ",cond.count," of ",tot.num.conds," conditions\n",
+      "Time spent so far: ",round(time.sofar, digits = 2),
+      " ",units(time.sofar))
+    if (cond.count > 1) {
+      msg.cur <- paste0(
+        msg.cur, "\nEstimated time left: ",round(est.time.left, digits = 2),
+        " ",units(est.time.left),"\nEstimated end time: ",est.endtime.all)
+    }
+    msg.cur <- paste0(
+      msg.cur,"\nGeneral simulation & system info: \n  ",no_cores,
+      " cores being used for parallelization (Out of ",detectCores(),
+      " total)\n  ",n.repls," replications running (total)\n  ",
+      round(cur.time,"secs")," is current time" )
+    message(unique(msg.cur))
+    
+    
+    
+    
+    # PARALLEL REPLICATIONS FOR THIS CONDITION: --- #
+    
+    # set up parallelization of the replications:
+    cl <- makeCluster(no_cores)
+    clusterSetRNGStream(cl, iseed = new.seed.start)
+    registerDoParallel(cl)
+    getDoParWorkers()
+    getDoParName()
+    
+    # now loop through replications:
+    out.temp <- foreach(repl = 1:n.repls, #foreach works with the parallelization process
+                        .errorhandling = 'pass',
+                        .packages = c(
+                          'foreach','doParallel','dplyr','tidyr','moments') 
+                        # ,.verbose = TRUE
+    )  %dorng% {
+      
+      flrcl.longall.prll.fntn(
+        cols.out = cols.out,  
+        cols.nrsp = cols.nrsp, 
+        cols.score = cols.score, 
+        params.which = params.which,
+        cur.loc.mean = cur.loc.mean, 
+        skew.items.amt = skew.items.amt,
+        n.size = n.size,
+        ltnt.sd = ltnt.sd, 
+        gen.ltnt.mean = gen.ltnt.mean, 
+        n.items = n.items, 
+        n.rsp = n.rsp,
+        err.mean = err.mean, 
+        err.sd = err.sd, 
+        cur.item.params.df = cur.item.params.df, 
+        which.skew = which.skew, 
+        item.ints.range = item.ints.range, 
+        n.items.sk = n.items.sk, 
+        prop.items.sk = prop.items.sk, 
+        repl = repl, 
+        propgt.itmhilo.vec = propgt.itmhilo.vec, 
+        prop.gte.itmhilo = FALSE
+      )
+      
+    } #end of looping through replications
+    
+    # Rbind PRIMARY Results:
+    results.temp <- foreach(repl = 1:n.repls,
+                            .combine = 'rbind'
+    ) %do% {
+      out.temp[[repl]]$resultOut
+    } #end of looping thru repls to save primary results
+    
+    # Rbind Secondary Results (BY-ITEM RESPONSE PROPORTIONS):
+    results2.temp <- foreach(repl = 1:n.repls,
+                             .combine = 'rbind'
+    ) %do% {
+      out.temp[[repl]]$resultOut2
+    } #end of looping thru repls to save secondary results
+    
+    # Rbind Tertiary Results (BY-SCORE VALUE PROPORTIONS):
+    results3.temp <- foreach(repl = 1:n.repls,
+                             .combine = 'rbind'
+    ) %do% {
+      out.temp[[repl]]$resultOut3
+    } #end of looping thru repls to save tertiary results
+    
+    # Rbind Data:
+    if (save.dat) {
+      if (n.repls > dat.rpls) {
+        max.dat.repl <- dat.rpls
+      } else { max.dat.repl <- n.repls }
+      dat.temp <- foreach(repl = 1:max.dat.repl,
+                          .combine = 'rbind'
+      ) %do% {
+        out.temp[[repl]]$resultData
+      } #end of looping thru repls to save datasets
+    }
+    
+    # Stop the parallelization:
+    stopCluster(cl)
+    
+    
+    # Rbind the temp output into the overall output:
+    output <- rbind(output, results.temp)
+    out.nrsp <- rbind(out.nrsp, results2.temp)
+    out.score <- rbind(out.score, results3.temp)
+    
+    # Put the rbinded datasets into the data list or rbinded dataframe:
+    if (save.dat) {
+      if (is.null(dat.all)) {
+        dat.all <- dat.temp
+      } else { 
+        if (any(!colnames(dat.all) %in% colnames(dat.temp))) {
+          miss.temp.cols <- colnames(dat.all)[which(
+            !colnames(dat.all) %in% colnames(dat.temp))]
+          dat.temp[,miss.temp.cols] <- NA
+        }
+        if (any(!colnames(dat.temp) %in% colnames(dat.all))) {
+          miss.dat.cols <- colnames(dat.temp)[which(
+            !colnames(dat.temp) %in% colnames(dat.all))]
+          dat.all[,miss.dat.cols] <- NA
+        }
+        dat.all <- rbind(dat.all, dat.temp)
+      }
+    }
+    
+    # Temporary save - in case:
+    if (params.info.row %% temp.save.div == 0 | 
+        params.info.row==nrow(all.params.info.df)) {
+      
+      #   Save primary results:
+      output[1,"Message"] <- msg.cur
+      output$Seed.Start <- sd.strt
+      saveRDS(output, file = paste0(
+        data.fldr,save.prefix,"_TEMPOut_",n.repls,"Rpls_Sd",
+        sd.strt,"_",Sys.Date(),".rds"))
+      
+      #   Save tertiary results:
+      out.score$Seed.Start <- sd.strt
+      saveRDS(out.score, file = paste0(
+        data.fldr,save.prefix,"_TEMPScrPrp_",n.repls,"Rpls_Sd",
+        sd.strt,"_",Sys.Date(),".rds"))
+      
+      #   Save secondary results:
+      out.nrsp$Seed.Start <- sd.strt
+      saveRDS(out.nrsp, file=paste0(
+        data.fldr,save.prefix,"_TEMPPrpRsp_",n.repls,"Rpls_Sd",
+        sd.strt,"_",Sys.Date(),".rds"))
+      
+      #   Save data:
+      if (save.dat) {
+        dat.all$Seed.Start <- sd.strt
+        max.dat.rpls <- ifelse(dat.rpls<n.repls, yes = dat.rpls, no = n.repls)
+        saveRDS(dat.all, file = paste0(
+          data.fldr,save.prefix,"_TEMPData_",max.dat.rpls,
+          "Rpls_Sd",sd.strt,"_",Sys.Date(),".rds"))
+      }
+    }
+    
+    
+  } #end loop through rows of all.params.info.df
+  
+} #end loop through which.skew.vec
+
+
+
+
+
+# --- SAVE output: ------------------------------------------------------------- ####
+
+end.time.all <- Sys.time()
+
+tot.time.all <- end.time.all - start.time.all
+tot.time.all <- convert.unit.difftime(tot.time.all)
+
+
+
+# SAVE RESULTS:
+
+#   Create common filename piece:
+filename.part.str <- sims.filename.fntn(
+  dataframe = output, 
+  vec.of.cond.vars = vec.of.cond.vars,
+  nicknames.cond.vars.vec = nicknames.cond.vars.vec,
+  print.min.max = print.min.max.vec)
+
+#   Save primary results:
+output$Seed.Start <- sd.strt
+saveRDS(output, file=paste0(
+  data.fldr,save.prefix,"_Out_",filename.part.str,"_",n.repls,"Rpls_Sd",sd.strt,
+  "_",Sys.Date(),".rds"))
+
+#   Save tertiary results:
+out.score$Seed.Start <- sd.strt
+saveRDS(out.score, file=paste0(
+  data.fldr,save.prefix,"_ScrPrp_",filename.part.str,"_",n.repls,
+  "Rpls_Sd",sd.strt,"_",Sys.Date(),".rds"))
+
+#   Save secondary results:
+out.nrsp$Seed.Start <- sd.strt
+saveRDS(out.nrsp, file=paste0(
+  data.fldr,save.prefix,"_PrpRsp_",filename.part.str,"_",n.repls,
+  "Rpls_Sd",sd.strt,"_",Sys.Date(),".rds"))
+
+#   Save data:
+if (save.dat) {
+  dat.all$Seed.Start <- sd.strt
+  max.dat.rpls <- ifelse(dat.rpls<n.repls, yes=dat.rpls, no=n.repls)
+  saveRDS(dat.all, file=paste0(
+    data.fldr,save.prefix,"_Data_",filename.part.str,"_",
+    max.dat.rpls,"Rpls_Sd",sd.strt,"_",Sys.Date(),".rds"))
+}
+
+
+
+
+# Now add in 'time message': --- #
+
+
+# Time Message:
+act.num.conds <- gsub(stringr::str_split_i(
+  filename.part.str, pattern = "_", i = 1),
+  pattern = "Cnds", replacement = "", fixed = T)
+if (is.na(as.numeric(act.num.conds))) {
+  use.num.conds <- tot.num.conds
+} else { use.num.conds <- act.num.conds }
+tot.time.msg <- paste0(
+  "Total time for ",act.num.conds," conditions and ",n.repls," replications (",
+  no_cores," cores used):\n",round(tot.time.all, digits = 2)," ",
+  units(tot.time.all),"\n(Planned to conduct ",tot.num.conds," conditions.)")
+message(tot.time.msg)
+
+
+# Add the Time Message:
+
+#   Primary results:
+output$Message <- NA
+output[1,"Message"] <- tot.time.msg
+
+#   Secondary results:
+out.nrsp$Message <- NA
+out.nrsp[1,"Message"] <- tot.time.msg
+
+#   Tertiary results:
+out.score$Message <- NA
+out.score[1,"Message"] <- tot.time.msg
+
+
+# Re-save output with the time message added:
+
+#   Save Primary results:
+saveRDS(output, file=paste0(
+  data.fldr,save.prefix,"_Out_",filename.part.str,"_",n.repls,"Rpls_Sd",
+  sd.strt,"_",Sys.Date(),".rds"))
+
+#   Save Tertiary results:
+saveRDS(out.score, file=paste0(
+  data.fldr,save.prefix,"_ScrPrp_",filename.part.str,"_",n.repls,"Rpls_Sd",
+  sd.strt,"_",Sys.Date(),".rds"))
+
+#   Save Secondary results:
+saveRDS(out.nrsp, file=paste0(
+  data.fldr,save.prefix,"_PrpRsp_",filename.part.str,"_",n.repls,"Rpls_Sd",
+  sd.strt,"_",Sys.Date(),".rds"))
+
+
+
+
